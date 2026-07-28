@@ -152,6 +152,12 @@ export default function ControlPanel({
     setLayout((prev) => ({ ...prev, [component]: !prev[component] }));
 
   const undo = () => {
+    // The toolbar buttons have always been `disabled` on read-only; the
+    // `mod+z` / `mod+y` hotkeys were not, and an undo is a local mutation like
+    // any other. Guarding here rather than only in the contexts keeps the
+    // stacks intact too - a half-applied undo that popped its entry and then
+    // had every mutation swallowed would be unrecoverable.
+    if (layout.readOnly) return;
     if (undoStack.length === 0) return;
     const a = undoStack[undoStack.length - 1];
     setUndoStack((prev) => prev.filter((_, i) => i !== prev.length - 1));
@@ -327,6 +333,8 @@ export default function ControlPanel({
   };
 
   const redo = () => {
+    // See `undo` above.
+    if (layout.readOnly) return;
     if (redoStack.length === 0) return;
     const a = redoStack[redoStack.length - 1];
     setRedoStack((prev) => prev.filter((e, i) => i !== prev.length - 1));
@@ -489,7 +497,16 @@ export default function ControlPanel({
     }
   };
 
-  const fileImport = () => setModal(MODAL.IMPORT);
+  // DOCUMENT SWAPS: blocked, not guarded. The menu entries below carry
+  // `disabled: layout.readOnly`, but a menu item's `disabled` says nothing
+  // about its keyboard shortcut - `mod+i` / `mod+o` call these directly - so
+  // the check lives in the function, where BOTH entry points meet. See
+  // ../../sync/editGuard.js ("Document SWAPS are BLOCKED UPSTREAM") for why a
+  // half-applied swap is worse than no swap.
+  const fileImport = () => {
+    if (layout.readOnly) return;
+    setModal(MODAL.IMPORT);
+  };
   const viewGrid = () => setSettings((prev) => ({ ...prev, showGrid: !prev.showGrid }));
   const snapToGrid = () => setSettings((prev) => ({ ...prev, snapToGrid: !prev.snapToGrid }));
   const zoomIn = () => setTransform((prev) => ({ ...prev, zoom: prev.zoom * 1.2 }));
@@ -751,7 +768,12 @@ export default function ControlPanel({
     db.diagrams.orderBy("lastModified").reverse().limit(10).toArray(),
   );
 
-  const open = () => setModal(MODAL.OPEN);
+  // A document swap; see `fileImport` above for why the check is here and not
+  // only on the menu entry.
+  const open = () => {
+    if (layout.readOnly) return;
+    setModal(MODAL.OPEN);
+  };
   const saveDiagramAs = () => setModal(MODAL.SAVEAS);
   const fullscreen = useFullscreen();
   const { setTasks } = useTasks();
@@ -822,11 +844,17 @@ export default function ControlPanel({
       open: {
         function: open,
         shortcut: "Ctrl+O",
+        disabled: layout.readOnly,
       },
       open_recent: {
         children: [
           ...(recentlyOpenedDiagrams && recentlyOpenedDiagrams.length > 0
             ? [
+                // Each entry is a document SWAP (`loadDiagram` rewrites the
+                // diagram id, title, transform and window.name alongside the
+                // collections), so it is disabled outright rather than left to
+                // the edit gate, which would only swallow the collections
+                // half. See ../../sync/editGuard.js.
                 ...recentlyOpenedDiagrams.map((diagram) => ({
                   name: diagram.name,
                   label: DateTime.fromJSDate(new Date(diagram.lastModified))
@@ -836,11 +864,13 @@ export default function ControlPanel({
                     await loadDiagram(diagram.id);
                     save();
                   },
+                  disabled: layout.readOnly,
                 })),
                 { divider: true },
                 {
                   name: t("see_all"),
                   function: () => open(),
+                  disabled: layout.readOnly,
                 },
               ]
             : [
@@ -912,6 +942,12 @@ export default function ControlPanel({
             })
             .catch(() => Toast.error(t("oops_smth_went_wrong")));
         },
+        // A document swap in the destructive direction: the Dexie row goes
+        // away and the collections are emptied. Under a shut gate only the
+        // delete lands - the `set*([])` calls are swallowed - so the editor
+        // keeps showing content that autosave then RESURRECTS as a brand new
+        // diagram. See ../../sync/editGuard.js.
+        disabled: layout.readOnly,
       },
       import_from: {
         children: [

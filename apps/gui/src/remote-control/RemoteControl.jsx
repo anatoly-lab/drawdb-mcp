@@ -7,26 +7,25 @@ import RemoteControlHandlers from "./RemoteControlHandlers";
 import { resolveRemoteControlWsUrl } from "./ws";
 
 /**
- * Owns the connection-state UX: toasts on connect/reconnect/kick and the
- * `aiAssistantConnected` bridge up to the Workspace. Must render below
- * `<OrpcWs>` so it can read the client from context.
+ * Owns the connection-state TOASTS (connect / reconnect / kick / drop). Must
+ * render below `<OrpcWs>` so it can read the client from context.
  *
  * Connection state is the library's tagged record (`@orpc-ws/client`):
  * `connecting` / `connected` / `disconnected` (with `willRetry`) / `kicked`
  * (terminal, `reason: "session_replaced"`, from close code 4005 when another
  * GUI takes over - the library stops reconnecting on its own).
+ *
+ * It no longer reports "connected" up to the Workspace: since chunk 6 the
+ * ControlPanel indicator and the read-only banner both read the SYNC status
+ * (../sync/editGuard.js), which is the stricter `connected && handshaken`.
+ * The toasts stay on the raw connection state because that is what they
+ * describe - the socket, not the document.
  */
-function ConnectionBridge({ onConnectedChange }) {
+function ConnectionBridge() {
   const client = useOrpcWs();
   const { status } = useConnectionState(client);
   const everConnectedRef = useRef(false);
   const prevStatusRef = useRef(null);
-
-  // Report "connected" up to the Workspace so ControlPanel's
-  // aiAssistantConnected indicator keeps working unchanged.
-  useEffect(() => {
-    onConnectedChange?.(status === "connected");
-  }, [status, onConnectedChange]);
 
   // Toasts on state TRANSITIONS only (the library re-notifies on structural
   // changes, never repeats the same status).
@@ -64,7 +63,7 @@ function ConnectionBridge({ onConnectedChange }) {
  * ungated children mean the handlers register BEFORE the socket opens (no
  * NOT_FOUND window for early backend calls).
  */
-export default function RemoteControl({ onConnectedChange }) {
+export default function RemoteControl() {
   return (
     <OrpcWs
       // <OrpcWs> reads its construction props ONCE - resolve the URL eagerly
@@ -77,7 +76,7 @@ export default function RemoteControl({ onConnectedChange }) {
       {/* The client -> server half: the openDiagram handshake plus the op
           queue that shadows every local edit onto the backend. */}
       <SyncBridge />
-      <ConnectionBridge onConnectedChange={onConnectedChange} />
+      <ConnectionBridge />
     </OrpcWs>
   );
 }

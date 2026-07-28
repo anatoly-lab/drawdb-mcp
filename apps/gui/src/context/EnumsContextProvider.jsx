@@ -8,7 +8,16 @@ import { coreDeps } from "../utils/diagramCore";
 import { submitOp } from "../sync/opQueue";
 import { submitDerivedCollection } from "../sync/ops";
 import { syncCommittedCollection } from "../sync/committedCollections";
+import { guardMutations } from "../sync/editGuard";
 import { EnumsContext } from "./EnumsContext";
+
+/**
+ * Everything on this context that WRITES the document, gated by the read-only
+ * gate (../sync/editGuard.js). `setEnums` is in the list because the
+ * document-level user paths - import, clear, open, version restore - go through
+ * it and nothing else.
+ */
+const MUTATIONS = ["setEnums", "addEnum", "updateEnum", "deleteEnum"];
 
 export default function EnumsContextProvider({ children }) {
   const { t } = useTranslation();
@@ -109,14 +118,17 @@ export default function EnumsContextProvider({ children }) {
 
   return (
     <EnumsContext.Provider
-      value={{
-        enums,
-        setEnums,
-        addEnum,
-        updateEnum,
-        deleteEnum,
-        enumsCount: enums.length,
-      }}
+      value={guardMutations(
+        {
+          enums,
+          setEnums,
+          addEnum,
+          updateEnum,
+          deleteEnum,
+          enumsCount: enums.length,
+        },
+        MUTATIONS,
+      )}
     >
       {children}
     </EnumsContext.Provider>

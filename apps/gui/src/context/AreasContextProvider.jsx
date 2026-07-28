@@ -13,7 +13,16 @@ import { coreDepsAtPan, reservedIndexSlice } from "../utils/diagramCore";
 import { submitOp } from "../sync/opQueue";
 import { submitDerivedCollection } from "../sync/ops";
 import { syncCommittedCollection } from "../sync/committedCollections";
+import { guardMutations } from "../sync/editGuard";
 import { AreasContext } from "./AreasContext";
+
+/**
+ * Everything on this context that WRITES the document, gated by the read-only
+ * gate (../sync/editGuard.js). `setAreas` is in the list because the
+ * document-level user paths - import, clear, open, version restore - go through
+ * it and nothing else.
+ */
+const MUTATIONS = ["setAreas", "addArea", "updateArea", "deleteArea"];
 
 export default function AreasContextProvider({ children }) {
   const { t } = useTranslation();
@@ -186,14 +195,22 @@ export default function AreasContextProvider({ children }) {
 
   return (
     <AreasContext.Provider
-      value={{
-        areas,
-        setAreas,
-        updateArea,
-        addArea,
-        deleteArea,
-        areasCount: areas.length,
-      }}
+      value={guardMutations(
+        // `addArea` closes over `nextIdRef`, and the rule assumes any
+        // function handed a ref-capturing closure may READ the ref during
+        // render. `guardMutations` only copies the object and re-wraps the
+        // listed keys - it never calls them - so nothing is read here.
+        // eslint-disable-next-line react-hooks/refs
+        {
+          areas,
+          setAreas,
+          updateArea,
+          addArea,
+          deleteArea,
+          areasCount: areas.length,
+        },
+        MUTATIONS,
+      )}
     >
       {children}
     </AreasContext.Provider>

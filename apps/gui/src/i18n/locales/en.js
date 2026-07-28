@@ -277,6 +277,12 @@ const en = {
     upload_file: "Upload file",
     show_comments: "Show comments",
     diagram_sync_failed: "Diagram sync with the AI assistant failed",
+    sync_connecting:
+      "Connecting to the AI backend - editing is paused until the diagram is in sync.",
+    sync_disconnected:
+      "Disconnected from the AI backend, reconnecting - editing is paused until the diagram is back in sync.",
+    sync_kicked:
+      "Connection taken over by another tab/window - editing is paused. Reload this page to take control.",
   },
 };
 

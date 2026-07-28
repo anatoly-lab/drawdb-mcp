@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Toast } from "@douyinfe/semi-ui";
 import { useConnectionState, useOrpcWs } from "@orpc-ws/react";
 import { useTranslation } from "react-i18next";
 import { State } from "../data/constants";
 import { useSaveState, useUndoRedo } from "../hooks";
 import { whenDocumentReady } from "./documentReady";
+import { resetSyncStatus, setSyncStatus } from "./editGuard";
 import { HANDSHAKE_ADOPT, planHandshake } from "./handshake";
 import * as opQueue from "./opQueue";
 import { onRemoteApplied, runAsRemote } from "./remoteOrigin";
 import { REPAIR_RUN, REPAIR_SCHEDULE, planRepair } from "./repairScheduler";
+import { deriveSyncStatus } from "./syncStatus";
 import useDiagramDocument from "./useDiagramDocument";
 
 /**
@@ -44,6 +46,11 @@ const REPAIR_MIN_INTERVAL_MS = 2000;
  *      every local edit is dropped, which is exactly right — an op that
  *      predates the handshake describes a state the backend never had.
  *
+ * Since chunk 6 the tab does not merely DROP those pre-handshake edits, it
+ * refuses to make them: this component publishes the sync status that the
+ * read-only gate (./editGuard.js) enforces, and the gate opens on step 5's
+ * success and nowhere else.
+ *
  * The effect is CANCELLATION-SAFE: two awaits sit between "connected" and the
  * transport being installed, and a disconnect (or an unmount) in that window
  * must not install a transport for a socket that is gone.
@@ -65,6 +72,35 @@ export default function SyncBridge() {
   const { setSaveState } = useSaveState();
   const { setUndoStack, setRedoStack } = useUndoRedo();
   const { t } = useTranslation();
+  /**
+   * Has `openDiagram` resolved and the transport been installed for the
+   * CURRENT connection? Kept here, not in the store, because it is only
+   * meaningful paired with `status` — a stale `true` carried across a
+   * reconnect would call a tab synced while its handshake is still in flight.
+   */
+  const [handshakeDone, setHandshakeDone] = useState(false);
+  const everConnectedRef = useRef(false);
+
+  /**
+   * Publish the read-only gate's status (./editGuard.js). `<SyncBridge>` is
+   * the only place that can see BOTH halves of it — the socket's state and
+   * whether the handshake for that socket finished — and it mounts only when
+   * remote control is enabled, so `enabled: true` is a fact here rather than
+   * another env read. The unmount resets to the module's boot status instead
+   * of leaving the app pinned to a stale `synced`.
+   */
+  useEffect(() => {
+    if (status === "connected") everConnectedRef.current = true;
+    setSyncStatus(
+      deriveSyncStatus({
+        enabled: true,
+        connection: status,
+        handshakeDone,
+        everConnected: everConnectedRef.current,
+      }),
+    );
+  }, [status, handshakeDone]);
+  useEffect(() => resetSyncStatus, []);
 
   // A server->client push mutates the contexts directly, so the Workspace's
   // autosave effect only notices it when a collection's LENGTH changed. Mark
@@ -265,6 +301,9 @@ export default function SyncBridge() {
 
   useEffect(() => {
     if (status !== "connected") {
+      // No `setHandshakeDone(false)` here: this effect's own cleanup already
+      // ran it for the connection that just went away, and re-doing it in the
+      // body would be a setState in an effect body (cascading render).
       opQueue.setTransport(null);
       opQueue.reset();
       return undefined;
@@ -285,6 +324,12 @@ export default function SyncBridge() {
         if (plan.action === HANDSHAKE_ADOPT) adoptDocument(plan.state);
         opQueue.setGeneration(plan.generation);
         opQueue.setTransport(client.rpc);
+        // LAST, and only on the success path: this is what opens the read-only
+        // gate (./editGuard.js). Announcing it any earlier would let a user
+        // edit run against a document the handshake is still about to replace,
+        // through a transport that is not installed yet — the two ways a
+        // pre-handshake edit is lost.
+        setHandshakeDone(true);
       } catch (error) {
         // A failed handshake leaves the transport closed, so the GUI simply
         // does not sync until the next connect retries it.
@@ -298,6 +343,9 @@ export default function SyncBridge() {
       // change) or DISPOSED (unmount, when `<OrpcWs>` tears the client down).
       // Holding it would leave the queue submitting into a dead socket.
       opQueue.setTransport(null);
+      // ...and the gate shuts with it: the handshake this flag describes was
+      // for the connection being torn down.
+      setHandshakeDone(false);
     };
   }, [status, client, readDocument, adoptDocument]);
 

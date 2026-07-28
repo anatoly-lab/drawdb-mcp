@@ -8,7 +8,16 @@ import { coreDeps, replayingIds } from "../utils/diagramCore";
 import { submitOp } from "../sync/opQueue";
 import { submitDerivedCollection } from "../sync/ops";
 import { syncCommittedCollection } from "../sync/committedCollections";
+import { guardMutations } from "../sync/editGuard";
 import { TypesContext } from "./TypesContext";
+
+/**
+ * Everything on this context that WRITES the document, gated by the read-only
+ * gate (../sync/editGuard.js). `setTypes` is in the list because the
+ * document-level user paths - import, clear, open, version restore - go through
+ * it and nothing else.
+ */
+const MUTATIONS = ["setTypes", "addType", "updateType", "deleteType"];
 
 export default function TypesContextProvider({ children }) {
   const { t } = useTranslation();
@@ -162,14 +171,17 @@ export default function TypesContextProvider({ children }) {
 
   return (
     <TypesContext.Provider
-      value={{
-        types,
-        setTypes,
-        addType,
-        updateType,
-        deleteType,
-        typesCount: types.length,
-      }}
+      value={guardMutations(
+        {
+          types,
+          setTypes,
+          addType,
+          updateType,
+          deleteType,
+          typesCount: types.length,
+        },
+        MUTATIONS,
+      )}
     >
       {children}
     </TypesContext.Provider>

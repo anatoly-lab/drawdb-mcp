@@ -11,6 +11,7 @@ import {
   useAreas,
   useDiagram,
   useEnums,
+  useLayout,
   useNotes,
   useSaveState,
   useTasks,
@@ -41,6 +42,16 @@ const extensionToLanguage = {
   json: "json",
 };
 
+/**
+ * The modals whose OK button REPLACES the whole document. They are the only
+ * ones this component gates on `layout.readOnly`; the rest (export, rename,
+ * language, table width, share) touch nothing the edit gate cares about.
+ * NEW is deliberately absent: `createNewDiagram` is `window.open("/")` —
+ * navigation to a fresh tab, touching nothing in this one (same as the
+ * always-enabled `new_window` menu entry).
+ */
+const SWAP_MODALS = new Set([MODAL.OPEN, MODAL.IMPORT, MODAL.IMPORT_SRC]);
+
 export default function Modal({
   modal,
   setModal,
@@ -66,6 +77,7 @@ export default function Modal({
   const { setTransform } = useTransform();
   const { setUndoStack, setRedoStack } = useUndoRedo();
   const { setSaveState } = useSaveState();
+  const { layout } = useLayout();
   const [uncontrolledTitle, setUncontrolledTitle] = useState(title);
   const [uncontrolledLanguage, setUncontrolledLanguage] = useState(i18n.language);
   const [importSource, setImportSource] = useState({
@@ -437,6 +449,15 @@ export default function Modal({
       okText={getOkText(modal)}
       okButtonProps={{
         disabled:
+          // Confirming any of these REPLACES the document plus the diagram's
+          // identity (id, title, transform, window.name). Under a shut edit
+          // gate only the collections half is swallowed, so the tab ends up
+          // holding one diagram's identity with another's content and autosave
+          // writes the wrong tables into the wrong Dexie row. Blocked here as
+          // well as at every menu entry, because this button is reachable from
+          // a modal that was already open when the gate shut. See
+          // ../../../sync/editGuard.js.
+          (SWAP_MODALS.has(modal) && layout.readOnly) ||
           (error && error?.type === STATUS.ERROR) ||
           (modal === MODAL.IMPORT && (error.type === STATUS.ERROR || !importData)) ||
           (modal === MODAL.RENAME && title === "") ||

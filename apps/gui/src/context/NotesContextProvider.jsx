@@ -13,7 +13,16 @@ import { coreDepsAtPan, reservedIndexSlice } from "../utils/diagramCore";
 import { submitOp } from "../sync/opQueue";
 import { submitDerivedCollection } from "../sync/ops";
 import { syncCommittedCollection } from "../sync/committedCollections";
+import { guardMutations } from "../sync/editGuard";
 import { NotesContext } from "./NotesContext";
+
+/**
+ * Everything on this context that WRITES the document, gated by the read-only
+ * gate (../sync/editGuard.js). `setNotes` is in the list because the
+ * document-level user paths - import, clear, open, version restore - go through
+ * it and nothing else.
+ */
+const MUTATIONS = ["setNotes", "addNote", "updateNote", "deleteNote"];
 
 export default function NotesContextProvider({ children }) {
   const { t } = useTranslation();
@@ -163,14 +172,22 @@ export default function NotesContextProvider({ children }) {
 
   return (
     <NotesContext.Provider
-      value={{
-        notes,
-        setNotes,
-        updateNote,
-        addNote,
-        deleteNote,
-        notesCount: notes.length,
-      }}
+      value={guardMutations(
+        // `addNote` closes over `nextIdRef`, and the rule assumes any
+        // function handed a ref-capturing closure may READ the ref during
+        // render. `guardMutations` only copies the object and re-wraps the
+        // listed keys - it never calls them - so nothing is read here.
+        // eslint-disable-next-line react-hooks/refs
+        {
+          notes,
+          setNotes,
+          updateNote,
+          addNote,
+          deleteNote,
+          notesCount: notes.length,
+        },
+        MUTATIONS,
+      )}
     >
       {children}
     </NotesContext.Provider>

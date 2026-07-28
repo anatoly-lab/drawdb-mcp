@@ -14,10 +14,31 @@ import { useTransform, useUndoRedo, useSelect } from "../hooks";
 import { Toast } from "@douyinfe/semi-ui";
 import { useTranslation } from "react-i18next";
 import { coreDeps, coreDepsAtPan } from "../utils/diagramCore";
+import { guardMutations } from "../sync/editGuard";
 import { submitOp } from "../sync/opQueue";
 import { submitDerivedCollection } from "../sync/ops";
 import { syncCommittedCollection } from "../sync/committedCollections";
 import { DiagramContext } from "./DiagramContext";
+
+/**
+ * Everything on this context that WRITES the document, gated by the read-only
+ * gate (../sync/editGuard.js). The raw setters are in the list because the
+ * document-level user paths — import, clear, open, version restore,
+ * drag-to-reorder — go through them and nothing else.
+ */
+const MUTATIONS = [
+  "setTables",
+  "addTable",
+  "updateTable",
+  "updateField",
+  "deleteField",
+  "deleteTable",
+  "setRelationships",
+  "addRelationship",
+  "deleteRelationship",
+  "updateRelationship",
+  "setDatabase",
+];
 
 export default function DiagramContextProvider({ children }) {
   const { t } = useTranslation();
@@ -355,24 +376,27 @@ export default function DiagramContextProvider({ children }) {
 
   return (
     <DiagramContext.Provider
-      value={{
-        tables,
-        setTables,
-        addTable,
-        updateTable,
-        updateField,
-        deleteField,
-        deleteTable,
-        relationships,
-        setRelationships,
-        addRelationship,
-        deleteRelationship,
-        updateRelationship,
-        database,
-        setDatabase,
-        tablesCount: tables.length,
-        relationshipsCount: relationships.length,
-      }}
+      value={guardMutations(
+        {
+          tables,
+          setTables,
+          addTable,
+          updateTable,
+          updateField,
+          deleteField,
+          deleteTable,
+          relationships,
+          setRelationships,
+          addRelationship,
+          deleteRelationship,
+          updateRelationship,
+          database,
+          setDatabase,
+          tablesCount: tables.length,
+          relationshipsCount: relationships.length,
+        },
+        MUTATIONS,
+      )}
     >
       {children}
     </DiagramContext.Provider>

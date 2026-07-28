@@ -26,6 +26,7 @@ import { databases } from "../../../data/databases";
 import { loadCache, saveCache } from "../../../utils/cache";
 import { ensureEnumIds, ensureTypeIds } from "@drawdb-mcp/diagram-core";
 import { submitDocument } from "../../../sync/ops";
+import { useSyncReadOnly } from "../../../sync/useSyncStatus";
 
 const LIMIT = 10;
 
@@ -38,6 +39,17 @@ export default function Versions({ open, title, setTitle }) {
   const { types, setTypes } = useTypes();
   const { enums, setEnums } = useEnums();
   const { transform } = useTransform();
+  /**
+   * `useSyncReadOnly`, NOT `layout.readOnly`: viewing a version SETS
+   * `layout.readOnly`, so keying on it would make the revision list
+   * un-clickable the moment you opened the first revision.
+   *
+   * Loading a version is a document swap, and a swap while out of sync is not
+   * merely half-applied - `loadVersion` also `submitDocument`s, which would
+   * push a historical revision onto the AUTHORITATIVE backend the moment the
+   * transport came back. Blocked, not guarded; see ../../../sync/editGuard.js.
+   */
+  const syncReadOnly = useSyncReadOnly();
   const { t, i18n } = useTranslation();
   const [isLoading, setIsLoading] = useState(false);
   const [versions, setVersions] = useState([]);
@@ -270,14 +282,16 @@ export default function Versions({ open, title, setTitle }) {
             {versions.map((r) => (
               <Steps.Step
                 key={r.version}
-                onClick={() => loadVersion(r.version)}
-                className="group"
+                onClick={syncReadOnly ? undefined : () => loadVersion(r.version)}
+                className={syncReadOnly ? "opacity-50 cursor-not-allowed" : "group"}
                 title={
                   <div className="flex justify-between items-center w-full">
                     <Tag>{r.version.substring(0, 7)}</Tag>
-                    <span className="text-xs hidden group-hover:inline-block">
-                      {t("click_to_view")}
-                    </span>
+                    {!syncReadOnly && (
+                      <span className="text-xs hidden group-hover:inline-block">
+                        {t("click_to_view")}
+                      </span>
+                    )}
                   </div>
                 }
                 description={`${t("commited_at")} ${DateTime.fromISO(r.committed_at)

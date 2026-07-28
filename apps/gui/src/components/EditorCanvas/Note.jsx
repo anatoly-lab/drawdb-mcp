@@ -171,7 +171,20 @@ export default function Note({ data, onPointerDown }) {
     textarea.style.height = textarea.scrollHeight + "px";
     const newHeight = textarea.scrollHeight + 42;
     updateNote(data.id, { height: newHeight });
-  }, [data.id, updateNote]);
+    // `layout.readOnly` is a dependency, not a guard. While the tab is
+    // SYNC-read-only this `updateNote` is swallowed by the edit gate
+    // (../../sync/editGuard.js), and neither `data.id` nor the (stable)
+    // `updateNote` would ever change again - the note would keep a stale
+    // height for the rest of the session. Re-running when the flag clears
+    // fixes that.
+    //
+    // It is a loose fit on purpose: `layout.readOnly` also covers version
+    // viewing, where the gate is OPEN (it reads the sync status, not this
+    // flag) and the update was never swallowed. Toggling version view
+    // therefore re-runs this for nothing - one height recompute and, at most,
+    // one no-op `updateNote` op. Cheap enough not to warrant reading the sync
+    // status separately here.
+  }, [data.id, updateNote, layout.readOnly]);
 
   return (
     <g
