@@ -46,6 +46,15 @@ export type PushCommand = keyof PushInputs & string;
 @Injectable()
 export class DrawDBClientService {
   private readonly logger = new Logger(DrawDBClientService.name);
+  // 30 seconds. Must stay ABOVE the GUI's server-driven heartbeat interval
+  // (~25s, library-managed by @orpc-ws) — otherwise a push could abort a
+  // perfectly healthy but momentarily slow link before the next heartbeat
+  // would have confirmed it's still alive. The cost of leaving it this high:
+  // a half-open socket (a hard network partition, not a clean disconnect)
+  // stalls a push for this entire duration before the abort fires. That is
+  // pure latency, not a correctness issue — the diagram state was already
+  // committed before the push per the class doc above, so nothing is lost by
+  // the wait, only reported late.
   private readonly requestTimeout = 30000; // 30 seconds
 
   constructor(private readonly orpcWs: OrpcWsService) {}

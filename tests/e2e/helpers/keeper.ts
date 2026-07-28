@@ -1,4 +1,4 @@
-import { Browser, Page, chromium } from "playwright";
+import { Browser, Page, WebSocketRoute, chromium } from "playwright";
 
 /**
  * Attach to the GUI page the browser keeper is holding open.
@@ -30,6 +30,8 @@ import { Browser, Page, chromium } from "playwright";
 const CDP_CONNECT_TIMEOUT_MS = 30_000;
 /** How long to give the "Choose a database" modal to mount before deciding it is not coming. */
 const MODAL_PROBE_TIMEOUT_MS = 5_000;
+/** Ceiling for the reloads `interceptRemoteControlSocket` performs. */
+const RELOAD_TIMEOUT_MS = 30_000;
 
 export interface KeeperSession {
   browser: Browser;
@@ -107,6 +109,186 @@ export async function dismissDatabasePicker(page: Page): Promise<void> {
       `[e2e] database picker dismissal skipped: ${err instanceof Error ? err.message : String(err)}\n`,
     );
   }
+}
+
+/**
+ * localStorage key the browser keeper polls before it heals a disconnected
+ * page. Duplicated verbatim in `setup/browser-keeper.js` (plain CommonJS, own
+ * process, no shared module) — change both.
+ */
+export const HEAL_SUPPRESSED_KEY = "drawdb-e2e-suppress-heal";
+
+/**
+ * Ask the keeper NOT to reload this page while it is disconnected.
+ *
+ * The keeper's self-heal (`setup/browser-keeper.js`) reloads any page that has
+ * been showing "AI Disconnected" for a whole poll interval — insurance against
+ * a keeper that silently lost its socket. That insurance FIGHTS a spec which
+ * takes the connection down on purpose: the reload lands in the middle of the
+ * spec's assertions, and while the page is offline it lands on a Chrome network
+ * error page instead of the editor.
+ *
+ * So the disconnection specs turn it off for the few seconds they need, and
+ * turn it back on in a `finally`. localStorage rather than a variable because
+ * the two live in different processes, and rather than an env var because the
+ * keeper reads it per poll — it has to be able to change mid-run.
+ *
+ * STORED AS AN EXPIRY TIMESTAMP, not a bare flag: if the process that set it
+ * (`jest --forceExit`, or a worker that crashes between `set(true)` and the
+ * `finally`'s `set(false)`) never gets to clear it, a boolean flag would
+ * disarm the keeper's self-heal for the rest of the run — localStorage
+ * survives reloads, so nothing else would ever unset it. A TTL self-disarms
+ * instead: the value is `Date.now() + 60_000` when suppressing, and the
+ * reader (`setup/browser-keeper.js`) only honors it while unexpired.
+ *
+ * Best-effort by construction: a page that is not on an origin with
+ * localStorage (about:blank) simply cannot hold the flag, and the keeper
+ * already refuses to heal a page that is not on the GUI.
+ */
+export async function setKeeperHealSuppressed(page: Page, suppressed: boolean): Promise<void> {
+  await page.evaluate(
+    ({ key, on, expiresAt }) => {
+      // Structurally typed rather than reached through `window`: this package
+      // compiles with the node lib only (it is a jest suite), so the DOM
+      // globals do not exist at the type level even though this body runs in
+      // the browser.
+      const storage = (
+        globalThis as unknown as {
+          localStorage?: { setItem(k: string, v: string): void; removeItem(k: string): void };
+        }
+      ).localStorage;
+      try {
+        if (!storage) return;
+        if (on) storage.setItem(key, String(expiresAt));
+        else storage.removeItem(key);
+      } catch {
+        /* no storage on this origin */
+      }
+    },
+    { key: HEAL_SUPPRESSED_KEY, on: suppressed, expiresAt: Date.now() + 60_000 },
+  );
+}
+
+/** A handle on an intercepted remote-control socket. See `interceptRemoteControlSocket`. */
+export interface SocketFault {
+  /** Kill every live socket and refuse every reconnect until `heal()`. */
+  break(): Promise<void>;
+  /** Let the next reconnect attempt through. */
+  heal(): void;
+  /**
+   * Stop intercepting. The page is only back on a DIRECT socket once the CDP
+   * connection that installed the interception has detached AND the page has
+   * been reloaded — see the note on ghost sockets below.
+   */
+  dispose(): Promise<void>;
+}
+
+/**
+ * Put the keeper's remote-control socket behind a switch this process can flip
+ * — so a spec can drop the connection for real and then give it back.
+ *
+ * ## Why not the two obvious ways
+ *
+ * KILLING THE BACKEND kills the container: `docker/start.sh` execs node as PID
+ * 1 under dumb-init, so `pkill node` ends the run rather than the connection.
+ *
+ * EMULATING OFFLINE DOES NOT WORK, and this was measured rather than assumed:
+ * with `BrowserContext.setOffline(true)` (and with a hand-rolled
+ * `Network.emulateNetworkConditions` over CDP, same result) an ALREADY
+ * ESTABLISHED WebSocket keeps carrying frames indefinitely. Chromium's offline
+ * emulation gates new requests; it does not tear down live sockets. The GUI
+ * would only notice minutes later, when the server-driven heartbeat starved.
+ *
+ * ## What this does instead
+ *
+ * `page.routeWebSocket` puts Playwright in the middle: while healthy the route
+ * proxies to the real server (`connectToServer`), so the GUI has a genuine,
+ * working remote-control connection; `break()` closes it and every reconnect
+ * attempt after it, which is exactly what the GUI sees when the backend goes
+ * away; `heal()` lets the next attempt through and the library's own backoff
+ * does the rest.
+ *
+ * THE RELOAD IS REQUIRED, not incidental: the page's current socket was created
+ * before the route existed and cannot be captured retroactively.
+ *
+ * SAFE TO WALK AWAY FROM. The interception belongs to the CDP connection that
+ * installed it, and a page whose interceptor has disconnected falls back to
+ * connecting directly — verified by reloading the keeper's page twice after
+ * dropping the CDP client. So the worst case of a spec dying mid-fault is a GUI
+ * that reconnects a second late, not one that never connects again.
+ *
+ * ## GHOST SOCKETS: RELOAD AFTER DETACHING, NOT BEFORE
+ *
+ * `page.unrouteAll()` does NOT retire an installed WebSocket route in
+ * Playwright 1.61 (measured: the handler still fires for sockets opened after
+ * the call). So a socket opened while still attached is a PROXIED socket, and
+ * when the CDP connection then goes away the page-side half keeps believing it
+ * is open while the backend's half stops being read. The backend, holding a
+ * connection nobody answers, blocks the next server->client push for its whole
+ * 30s timeout — which surfaces as an MCP tool call timing out several tests
+ * later, with nothing pointing back here.
+ *
+ * The cure is ordering: `dispose()`, then DETACH, then re-attach and reload.
+ * The reload's socket is created by a page whose interceptor is gone, so it is
+ * direct, and it also unloads the ghost.
+ *
+ * The caller is expected to `dispose()` in a `finally`, to wait for the
+ * connection itself (`waitForWsConnected`) after both this call and `heal()`,
+ * and to do the post-detach reload described above.
+ */
+export async function interceptRemoteControlSocket(page: Page): Promise<SocketFault> {
+  let blocked = false;
+  // A SET, not a single slot: a page can hold more than one remote-control
+  // socket at once in the window between a reconnect opening its replacement
+  // and the old one's `close` event actually firing, and `break()`/`dispose()`
+  // have to account for every socket the route has ever handed out, not just
+  // whichever one happened to be assigned last.
+  const live = new Set<WebSocketRoute>();
+
+  await page.routeWebSocket(/remote-control/, (ws) => {
+    if (blocked) {
+      ws.close();
+      return;
+    }
+    const server = ws.connectToServer();
+    live.add(ws);
+    // Registering `onClose` turns OFF Playwright's default close-forwarding
+    // between the two sides of the pair (see the `WebSocketRoute.onClose`
+    // docs), so both directions are forwarded by hand below — functionally
+    // identical to the default, but it is what lets `live` drop an entry the
+    // moment either side actually closes, instead of only on our own
+    // `break()`/`dispose()`.
+    ws.onClose((code, reason) => {
+      live.delete(ws);
+      void server.close({ code, reason }).catch(() => {});
+    });
+    server.onClose((code, reason) => {
+      live.delete(ws);
+      void ws.close({ code, reason }).catch(() => {});
+    });
+  });
+  await page.reload({ timeout: RELOAD_TIMEOUT_MS, waitUntil: "domcontentloaded" });
+
+  return {
+    async break() {
+      blocked = true;
+      const current = [...live];
+      live.clear();
+      await Promise.all(current.map((ws) => ws.close().catch(() => {})));
+    },
+    heal() {
+      blocked = false;
+    },
+    async dispose() {
+      // Unblock first, so whatever socket the page ends up holding until the
+      // caller's post-detach reload is a working one.
+      blocked = false;
+      // Best-effort, and known not to be enough on its own — see "ghost
+      // sockets" above. Deliberately does NOT reload: a reload from here would
+      // just open one more proxied socket.
+      await page.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {});
+    },
+  };
 }
 
 /** Drop the CDP connection. The keeper's page stays open. */

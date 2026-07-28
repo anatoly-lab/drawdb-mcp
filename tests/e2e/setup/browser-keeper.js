@@ -25,6 +25,19 @@ const readyToken = process.env.READY_TOKEN || "KEEPER_READY";
 /** How often to check whether the page still holds the remote-control socket. */
 const HEAL_POLL_MS = 5000;
 
+/**
+ * localStorage key a spec sets to say "I took this connection down on purpose,
+ * leave it alone". Mirrors `helpers/keeper.ts#HEAL_SUPPRESSED_KEY` — duplicated
+ * because this file is plain CommonJS run as its own process.
+ *
+ * The value is an EXPIRY TIMESTAMP (`Date.now() + 60_000` at set time), not a
+ * bare flag: `jest --forceExit` or a worker that crashes between setting and
+ * clearing it must not disarm the keeper's self-heal for the rest of the run.
+ * localStorage survives reloads, so only a TTL self-disarms — an expired or
+ * malformed value is treated as "not suppressed".
+ */
+const HEAL_SUPPRESSED_KEY = "drawdb-e2e-suppress-heal";
+
 if (!wsEndpoint || !guiUrl) {
   process.stderr.write("[keeper] BROWSER_WS_ENDPOINT and GUI_URL are required\n");
   process.exit(2);
@@ -103,12 +116,26 @@ async function dismissDatabasePicker(target) {
  * Deliberately tolerant: a spec may have navigated the page to about:blank
  * (that is how the "GUI is away" case is exercised), and healing that would
  * fight the spec. The URL check refuses to touch a page that is intentionally
- * away.
+ * away — and the localStorage opt-out below does the same for a spec that
+ * takes the SOCKET down while staying on the GUI (the read-only spec), where a
+ * reload would both land mid-assertion and, with the page offline, load a
+ * network error page instead of the editor.
  */
 async function healIfDisconnected() {
   if (shuttingDown || !page || page.isClosed()) return;
   try {
     if (!page.url().startsWith(guiUrl)) return;
+    const suppressed = await page
+      .evaluate((key) => {
+        try {
+          const value = window.localStorage.getItem(key);
+          return value !== null && Number(value) > Date.now();
+        } catch {
+          return false;
+        }
+      }, HEAL_SUPPRESSED_KEY)
+      .catch(() => false);
+    if (suppressed) return;
     const disconnected = await page
       .getByText("AI Disconnected", { exact: true })
       .first()
