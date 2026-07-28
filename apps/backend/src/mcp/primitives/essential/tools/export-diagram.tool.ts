@@ -2,13 +2,13 @@ import { Injectable, Logger } from "@nestjs/common";
 import { Tool } from "@rekog/mcp-nest";
 import type { Context } from "@rekog/mcp-nest";
 import { z } from "zod";
-import { DrawDBClientService } from "@/drawdb";
+import { DiagramStateService } from "@/diagram-state";
 
 @Injectable()
 export class ExportDiagramTool {
   private readonly logger = new Logger(ExportDiagramTool.name);
 
-  constructor(private readonly drawdbClient: DrawDBClientService) {}
+  constructor(private readonly diagramState: DiagramStateService) {}
 
   @Tool({
     name: "export_diagram",
@@ -24,15 +24,15 @@ export class ExportDiagramTool {
   })
   async exportDiagram(input: any, context: Context) {
     try {
-      if (!this.drawdbClient.isConnected()) {
-        throw new Error(
-          "DrawDB client is not connected. Make sure the DrawDB frontend is running with remote control enabled.",
-        );
-      }
-
       await context.reportProgress({ progress: 25, total: 100 });
 
-      const diagram = await this.drawdbClient.getDiagram();
+      // `JSON.stringify` of the state OBJECT, which is why the export ->
+      // import -> export round trip is byte-stable: every state the core
+      // produces starts life as `createEmptyState()`'s seven keys and is only
+      // ever rebuilt with `{ ...state, ... }`, so the key ORDER never moves;
+      // `importDiagram` stores the parsed entities verbatim, so their own key
+      // order is whatever the JSON carried. The e2e diagram spec asserts this.
+      const diagram = this.diagramState.getState();
 
       await context.reportProgress({ progress: 75, total: 100 });
 

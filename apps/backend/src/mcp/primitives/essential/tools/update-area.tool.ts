@@ -3,12 +3,16 @@ import { Tool } from "@rekog/mcp-nest";
 import type { Context } from "@rekog/mcp-nest";
 import { z } from "zod";
 import { DrawDBClientService } from "@/drawdb";
+import { DiagramStateService } from "@/diagram-state";
 
 @Injectable()
 export class UpdateAreaTool {
   private readonly logger = new Logger(UpdateAreaTool.name);
 
-  constructor(private readonly drawdbClient: DrawDBClientService) {}
+  constructor(
+    private readonly diagramState: DiagramStateService,
+    private readonly drawdbClient: DrawDBClientService,
+  ) {}
 
   @Tool({
     name: "update_area",
@@ -26,12 +30,6 @@ export class UpdateAreaTool {
   })
   async updateArea(input: any, context: Context) {
     try {
-      if (!this.drawdbClient.isConnected()) {
-        throw new Error(
-          "DrawDB client is not connected. Make sure the DrawDB frontend is running with remote control enabled.",
-        );
-      }
-
       await context.reportProgress({ progress: 25, total: 100 });
 
       const updates: any = {};
@@ -42,7 +40,8 @@ export class UpdateAreaTool {
       if (input.height !== undefined) updates.height = input.height;
       if (input.color !== undefined) updates.color = input.color;
 
-      await this.drawdbClient.updateArea(input.areaId, updates);
+      await this.diagramState.apply({ type: "updateArea", id: input.areaId, updates });
+      await this.drawdbClient.push("updateArea", { id: input.areaId, updates });
 
       await context.reportProgress({ progress: 100, total: 100 });
 

@@ -3,7 +3,7 @@ import { Upload, Banner } from "@douyinfe/semi-ui";
 import { DB, IMPORT_FROM, STATUS } from "../../../data/constants";
 import { useAreas, useEnums, useNotes, useDiagram, useTypes } from "../../../hooks";
 import { useTranslation } from "react-i18next";
-import { fromDBML } from "../../../utils/importFrom/dbml";
+import { fromDBML } from "@drawdb-mcp/diagram-core";
 
 export default function ImportDiagram({ setImportData, error, setError, importFrom }) {
   const { areas } = useAreas();

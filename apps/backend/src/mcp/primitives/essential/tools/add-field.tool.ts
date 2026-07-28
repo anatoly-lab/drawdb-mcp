@@ -2,14 +2,19 @@ import { Injectable, Logger } from "@nestjs/common";
 import { Tool } from "@rekog/mcp-nest";
 import type { Context } from "@rekog/mcp-nest";
 import { z } from "zod";
+import { selectTable } from "@drawdb-mcp/diagram-core";
 import { DrawDBClientService } from "@/drawdb";
+import { DiagramStateService } from "@/diagram-state";
 import { nanoid } from "nanoid";
 
 @Injectable()
 export class AddFieldTool {
   private readonly logger = new Logger(AddFieldTool.name);
 
-  constructor(private readonly drawdbClient: DrawDBClientService) {}
+  constructor(
+    private readonly diagramState: DiagramStateService,
+    private readonly drawdbClient: DrawDBClientService,
+  ) {}
 
   @Tool({
     name: "add_field",
@@ -36,12 +41,6 @@ export class AddFieldTool {
   })
   async addField(input: any, context: Context) {
     try {
-      if (!this.drawdbClient.isConnected()) {
-        throw new Error(
-          "DrawDB client is not connected. Make sure the DrawDB frontend is running with remote control enabled.",
-        );
-      }
-
       await context.reportProgress({ progress: 10, total: 100 });
 
       const fieldId = nanoid();
@@ -61,7 +60,20 @@ export class AddFieldTool {
 
       await context.reportProgress({ progress: 50, total: 100 });
 
-      await this.drawdbClient.addField(input.tableId, fieldData);
+      await this.diagramState.apply({
+        type: "addField",
+        tableId: input.tableId,
+        field: fieldData,
+      });
+
+      // Push the MATERIALIZED field, read back from committed state: the
+      // backend's core deps include `withTypeDefaults`, so the stored field may
+      // carry a `size` the payload above did not. Pushing the stored one keeps
+      // both sides byte-identical instead of relying on the GUI to re-derive
+      // the same default.
+      const storedTable = selectTable(this.diagramState.getState(), { tableId: input.tableId });
+      const storedField = storedTable.fields.find((f: any) => f.id === fieldId) ?? fieldData;
+      await this.drawdbClient.push("addField", { tableId: input.tableId, field: storedField });
 
       await context.reportProgress({ progress: 100, total: 100 });
 

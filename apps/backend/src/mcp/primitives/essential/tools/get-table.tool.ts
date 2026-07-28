@@ -2,13 +2,14 @@ import { Injectable, Logger } from "@nestjs/common";
 import { Tool } from "@rekog/mcp-nest";
 import type { Context } from "@rekog/mcp-nest";
 import { z } from "zod";
-import { DrawDBClientService } from "@/drawdb";
+import { selectTable } from "@drawdb-mcp/diagram-core";
+import { DiagramStateService } from "@/diagram-state";
 
 @Injectable()
 export class GetTableTool {
   private readonly logger = new Logger(GetTableTool.name);
 
-  constructor(private readonly drawdbClient: DrawDBClientService) {}
+  constructor(private readonly diagramState: DiagramStateService) {}
 
   @Tool({
     name: "get_table",
@@ -21,25 +22,23 @@ export class GetTableTool {
   })
   async getTable(input: any, context: Context) {
     try {
-      if (!this.drawdbClient.isConnected()) {
-        throw new Error(
-          "DrawDB client is not connected. Make sure the DrawDB frontend is running with remote control enabled.",
-        );
-      }
-
       if (!input.tableId && !input.tableName) {
         throw new Error("Either tableId or tableName must be provided");
       }
 
       await context.reportProgress({ progress: 25, total: 100 });
 
-      const table = await this.drawdbClient.getTable(input.tableId, input.tableName);
+      // A pure read: `getState()` is synchronous and bypasses the writer queue
+      // by design (see DiagramStateService), and `selectTable` is the same
+      // lookup-by-id-then-name selector the GUI handler used — including the
+      // "Table not found: <id|name>" message, so the error surface is
+      // unchanged.
+      const table = selectTable(this.diagramState.getState(), {
+        tableId: input.tableId,
+        tableName: input.tableName,
+      });
 
       await context.reportProgress({ progress: 100, total: 100 });
-
-      if (!table) {
-        throw new Error(`Table not found: ${input.tableId || input.tableName}`);
-      }
 
       this.logger.log(`Retrieved table: ${table.name}`);
 

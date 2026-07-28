@@ -61,9 +61,9 @@ The app supports multiple SQL dialects (`src/data/constants.js` - `DB` enum):
 
 Each database has its own:
 
-- SQL export logic (`src/utils/exportSQL/[database].js`)
-- SQL import parser (`src/utils/importSQL/[database].js`)
-- Data types mapping (`src/data/datatypes.js`)
+- SQL export logic (`packages/diagram-core/src/codecs/sql/[database].ts`)
+- SQL import parser (`src/utils/importSQL/[database].js` — still GUI-side)
+- Data types mapping (`packages/diagram-core/src/data/datatypes.ts`)
 
 ### Canvas Rendering
 
@@ -78,13 +78,17 @@ Each database has its own:
 
 ### Import/Export Architecture
 
-**Export formats** (`src/utils/exportAs/`):
+**Export formats**:
 
-- PNG, PDF, JSON (diagram format), SQL (all dialects), DBML
+- PNG, PDF, JSON (diagram format) — GUI-side (`src/utils/exportAs/`, ControlPanel)
+- Mermaid and HTML documentation — GUI-side (`src/utils/exportAs/`, they format through i18n)
+- SQL (all dialects) and DBML — `@drawdb-mcp/diagram-core` (`src/codecs/`), so the
+  backend can render them with no GUI running
 
-**Import sources** (`src/utils/importFrom/`):
+**Import sources**:
 
-- JSON (native format), DBML
+- JSON (native format) — GUI-side
+- DBML — `@drawdb-mcp/diagram-core` (`src/codecs/dbml/import.ts`, `@dbml/core` parser)
 
 **SQL Import** (`src/utils/importSQL/`):
 
@@ -145,12 +149,13 @@ Each field has: `id`, `name`, `type`, `primary`, `unique`, `notNull`, `increment
 
 ## Remote Control API
 
-The app supports remote control via WebSocket for AI/LLM-assisted diagram generation:
+The app is a synced VIEW of a diagram the backend owns (`DiagramStateService` in `apps/backend`). MCP tools write that state directly — with or without a browser attached — and mirror the result here.
 
-- **Integration**: `src/remote-control/` — `RemoteControl.jsx` mounts the ORPC WebSocket client (`@orpc-ws/react`); per-entity handler hooks live in `src/remote-control/handlers/`
+- **Inbound** (`src/remote-control/`): `RemoteControl.jsx` mounts the ORPC WebSocket client (`@orpc-ws/react`); per-entity handler hooks in `src/remote-control/handlers/` apply the backend's pushes to the entity contexts. Pushes carry fully materialized entities.
+- **Outbound** (`src/sync/`): the `openDiagram` handshake, the op queue that submits every local edit, ADOPTION of the authoritative state on a `pull` verdict (which clears the undo/redo stacks), the `pullDiagram` repair after a rejected op, and the echo suppression that keeps pushes from bouncing back. `SyncBridge.jsx` is the only React piece; the rest is framework-free and unit-tested in `apps/gui/test/`.
 - **Enable**: Set `VITE_REMOTE_CONTROL_ENABLED=true` in `.env`
-- **Protocol**: typed ORPC server→client procedures (contract in `packages/remote-control-contract`) mapping to the entity context methods
-- **Documentation**: See `docs/REMOTE_CONTROL.md` for complete API reference
+- **Protocol**: two typed ORPC contracts in `packages/remote-control-contract` — `clientContract` (backend → GUI pushes) and `serverContract` (GUI → backend: `submitOp` / `openDiagram` / `pullDiagram`)
+- **Documentation**: See `docs/REMOTE_CONTROL.md` for the complete API reference
 - **Use case**: LLM/MCP servers can programmatically create/modify diagrams
 
 Commands support all CRUD operations on: tables, fields, relationships, areas, notes, enums, types.

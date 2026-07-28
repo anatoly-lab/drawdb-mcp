@@ -16,20 +16,26 @@
     "start:dev:http": "nest start --watch --entryFile main-http",
     "start:debug:http": "nest start --debug --watch --entryFile main-http",
     "start:prod:http": "node dist/main-http",
-    "lint": "eslint \"src/**/*.ts\" --fix",
+    "lint": "eslint \"src/**/*.ts\" \"test/**/*.ts\" \"vitest.config.ts\" --fix",
     "type-check": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "clean": "rm -rf dist node_modules",
     "inspector:http": "./node_modules/.bin/mcp-inspector --config mcp-inspector-config.json --server http-server"
   },
   "dependencies": {
+    "@drawdb-mcp/diagram-core": "workspace:*",
     "@drawdb-mcp/remote-control-contract": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@nestjs/common": "^11.1.27",
     "@nestjs/config": "^4.0.4",
     "@nestjs/core": "^11.1.27",
     "@nestjs/platform-express": "^11.1.27",
-    "@orpc-ws/server": "0.9.0",
-    "@orpc-ws/server-nestjs": "0.9.0",
+    "@orpc-ws/server": "0.12.0",
+    "@orpc-ws/server-nestjs": "0.12.0",
+    "@orpc/client": "1.14.12",
+    "@orpc/contract": "1.14.12",
+    "@orpc/server": "1.14.12",
     "@rekog/mcp-nest": "^1.9.10",
     "commander": "^15.0.0",
     "nanoid": "^5.1.16",
@@ -53,10 +59,9 @@
     "globals": "^17.7.0",
     "prettier": "^3.9.4",
     "ts-loader": "^9.6.2",
-    "ts-node": "^10.9.2",
-    "tsconfig-paths": "^4.2.0",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.62.1"
+    "typescript-eslint": "^8.62.1",
+    "vitest": "^3.2.4"
   },
   "engines": {
     "node": "^20.19.0 || >=22.22.0"

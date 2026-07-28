@@ -2,6 +2,11 @@ import { dbToTypes } from "../data/datatypes";
 
 import { tableFieldHeight, tableHeaderHeight, tableColorStripHeight } from "../data/constants";
 
+// `strHasQuotes` / `isKeyword` / `isFunction` MOVED to @drawdb-mcp/diagram-core
+// (chunk 3) with the datatype validators and SQL codecs that use them. Kept
+// re-exported here for the GUI's own callers (issues.js, ...).
+export { strHasQuotes, isKeyword, isFunction } from "@drawdb-mcp/diagram-core";
+
 export function dataURItoBlob(dataUrl) {
   const byteString = atob(dataUrl.split(",")[1]);
   const mimeString = dataUrl.split(",")[0].split(":")[1].split(";")[0];
@@ -17,37 +22,6 @@ export function dataURItoBlob(dataUrl) {
 
 export function arrayIsEqual(arr1, arr2) {
   return JSON.stringify(arr1) === JSON.stringify(arr2);
-}
-
-export function strHasQuotes(str) {
-  if (str.length < 2) return false;
-
-  return (
-    (str[0] === str[str.length - 1] && str[0] === "'") ||
-    (str[0] === str[str.length - 1] && str[0] === '"') ||
-    (str[0] === str[str.length - 1] && str[0] === "`")
-  );
-}
-
-const keywords = [
-  "NULL",
-  "TRUE",
-  "FALSE",
-  "CURRENT_DATE",
-  "CURRENT_TIME",
-  "CURRENT_TIMESTAMP",
-  "LOCALTIME",
-  "LOCALTIMESTAMP",
-];
-
-export function isKeyword(str) {
-  if (typeof str !== "string") return false;
-
-  return keywords.includes(str.toUpperCase());
-}
-
-export function isFunction(str) {
-  return /\w+\([^)]*\)$/.test(str);
 }
 
 export function areFieldsCompatible(db, field1Type, field2Type) {

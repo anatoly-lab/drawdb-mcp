@@ -2,13 +2,19 @@ import { Injectable, Logger } from "@nestjs/common";
 import { Tool } from "@rekog/mcp-nest";
 import type { Context } from "@rekog/mcp-nest";
 import { z } from "zod";
+import { fromDBML } from "@drawdb-mcp/diagram-core";
+import type { DrawDBDiagramImport } from "@drawdb-mcp/diagram-core";
 import { DrawDBClientService } from "@/drawdb";
+import { DiagramStateService } from "@/diagram-state";
 
 @Injectable()
 export class ImportDBMLTool {
   private readonly logger = new Logger(ImportDBMLTool.name);
 
-  constructor(private readonly drawdbClient: DrawDBClientService) {}
+  constructor(
+    private readonly diagramState: DiagramStateService,
+    private readonly drawdbClient: DrawDBClientService,
+  ) {}
 
   @Tool({
     name: "import_dbml",
@@ -25,12 +31,6 @@ export class ImportDBMLTool {
   })
   async importDBML(input: any, context: Context) {
     try {
-      if (!this.drawdbClient.isConnected()) {
-        throw new Error(
-          "DrawDB client is not connected. Make sure the DrawDB frontend is running with remote control enabled.",
-        );
-      }
-
       await context.reportProgress({ progress: 10, total: 100 });
 
       // Validate DBML is not empty
@@ -40,10 +40,34 @@ export class ImportDBMLTool {
 
       await context.reportProgress({ progress: 30, total: 100 });
 
-      // Import the DBML
-      const result = await this.drawdbClient.sendCommand("importDBML", {
-        dbml: input.dbml,
-        clearCurrent: input.clearCurrent ?? true,
+      // The parse is wrapped so a syntax error keeps the message shape the GUI
+      // handler produced ("DBML import failed: <parser message>"); the store
+      // step below is a plain `importDiagram` op, whose own errors are the
+      // core's and are already legible.
+      let parsed;
+      try {
+        parsed = fromDBML(input.dbml);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(`DBML import failed: ${message}`, { cause: error });
+      }
+
+      const clearCurrent = input.clearCurrent ?? true;
+      // `ParsedDbmlDiagram`'s entities are precise interfaces; the op's
+      // `diagramImportSchema` types them as index-signature'd loose objects.
+      // The two describe the same JSON, so the cast is a shape-erasure, and the
+      // op is validated by zod at `apply()` anyway.
+      await this.diagramState.apply({
+        type: "importDiagram",
+        diagram: parsed as unknown as DrawDBDiagramImport,
+        clearCurrent,
+      });
+
+      // Same rule as import_diagram: push the RESULTING state as a replacement,
+      // because the import minted the enum/type ids the two sides must share.
+      await this.drawdbClient.push("importDiagram", {
+        diagram: this.diagramState.getState(),
+        clearCurrent: true,
       });
 
       await context.reportProgress({ progress: 100, total: 100 });
@@ -53,7 +77,11 @@ export class ImportDBMLTool {
       return {
         success: true,
         message: "DBML imported successfully",
-        imported: result.imported,
+        imported: {
+          tableCount: parsed.tables?.length || 0,
+          relationshipCount: parsed.relationships?.length || 0,
+          enumCount: parsed.enums?.length || 0,
+        },
       };
     } catch (error) {
       this.logger.error("Failed to import DBML", error);

@@ -3,12 +3,16 @@ import { Tool } from "@rekog/mcp-nest";
 import type { Context } from "@rekog/mcp-nest";
 import { z } from "zod";
 import { DrawDBClientService } from "@/drawdb";
+import { DiagramStateService } from "@/diagram-state";
 
 @Injectable()
 export class DeleteAreaTool {
   private readonly logger = new Logger(DeleteAreaTool.name);
 
-  constructor(private readonly drawdbClient: DrawDBClientService) {}
+  constructor(
+    private readonly diagramState: DiagramStateService,
+    private readonly drawdbClient: DrawDBClientService,
+  ) {}
 
   @Tool({
     name: "delete_area",
@@ -20,15 +24,14 @@ export class DeleteAreaTool {
   })
   async deleteArea(input: any, context: Context) {
     try {
-      if (!this.drawdbClient.isConnected()) {
-        throw new Error(
-          "DrawDB client is not connected. Make sure the DrawDB frontend is running with remote control enabled.",
-        );
-      }
-
       await context.reportProgress({ progress: 25, total: 100 });
 
-      await this.drawdbClient.deleteArea(input.areaId, true);
+      await this.diagramState.apply({
+        type: "deleteArea",
+        id: input.areaId,
+        addToHistory: true,
+      });
+      await this.drawdbClient.push("deleteArea", { id: input.areaId, addToHistory: true });
 
       await context.reportProgress({ progress: 100, total: 100 });
 

@@ -3,12 +3,16 @@ import { Tool } from "@rekog/mcp-nest";
 import type { Context } from "@rekog/mcp-nest";
 import { z } from "zod";
 import { DrawDBClientService } from "@/drawdb";
+import { DiagramStateService } from "@/diagram-state";
 
 @Injectable()
 export class UpdateEnumTool {
   private readonly logger = new Logger(UpdateEnumTool.name);
 
-  constructor(private readonly drawdbClient: DrawDBClientService) {}
+  constructor(
+    private readonly diagramState: DiagramStateService,
+    private readonly drawdbClient: DrawDBClientService,
+  ) {}
 
   @Tool({
     name: "update_enum",
@@ -21,22 +25,14 @@ export class UpdateEnumTool {
   })
   async updateEnum(input: any, context: Context) {
     try {
-      if (!this.drawdbClient.isConnected()) {
-        throw new Error(
-          "DrawDB client is not connected. Make sure the DrawDB frontend is running with remote control enabled.",
-        );
-      }
-
       await context.reportProgress({ progress: 25, total: 100 });
 
       const updates: any = {};
       if (input.name !== undefined) updates.name = input.name;
       if (input.values !== undefined) updates.values = input.values;
 
-      await this.drawdbClient.sendCommand("updateEnum", {
-        id: input.enumId,
-        updates,
-      });
+      await this.diagramState.apply({ type: "updateEnum", id: input.enumId, updates });
+      await this.drawdbClient.push("updateEnum", { id: input.enumId, updates });
 
       await context.reportProgress({ progress: 100, total: 100 });
 

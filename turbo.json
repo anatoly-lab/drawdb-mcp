@@ -17,8 +17,11 @@
     "clean": {
       "cache": false
     },
-    "type-check": {},
+    "type-check": {
+      "dependsOn": ["^build"]
+    },
     "test": {
+      "dependsOn": ["^build"],
       "cache": false,
       "outputs": ["coverage/**"],
       "inputs": [
@@ -34,6 +37,7 @@
       "passThroughEnv": ["UPDATE_FIXTURES", "CI", "DRAWDB_E2E_IMAGE"]
     },
     "test:ci": {
+      "dependsOn": ["^build"],
       "cache": false,
       "outputs": ["coverage/**"],
       "inputs": [

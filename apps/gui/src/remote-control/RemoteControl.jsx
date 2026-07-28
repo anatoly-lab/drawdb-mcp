@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { Toast } from "@douyinfe/semi-ui";
 import { OrpcWs, useOrpcWs, useConnectionState } from "@orpc-ws/react";
 import { clientContract } from "@drawdb-mcp/remote-control-contract";
+import SyncBridge from "../sync/SyncBridge";
 import RemoteControlHandlers from "./RemoteControlHandlers";
 import { resolveRemoteControlWsUrl } from "./ws";
 
@@ -73,6 +74,9 @@ export default function RemoteControl({ onConnectedChange }) {
       onEvent={(e) => console.log("[RemoteControl] client event:", e.type, e)}
     >
       <RemoteControlHandlers />
+      {/* The client -> server half: the openDiagram handshake plus the op
+          queue that shadows every local edit onto the backend. */}
+      <SyncBridge />
       <ConnectionBridge onConnectedChange={onConnectedChange} />
     </OrpcWs>
   );

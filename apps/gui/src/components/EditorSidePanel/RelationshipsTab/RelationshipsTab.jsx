@@ -7,6 +7,7 @@ import { ObjectType, State } from "../../../data/constants";
 import { useTranslation } from "react-i18next";
 import { SortableList } from "../../SortableList/SortableList";
 import { DragHandle } from "../../SortableList/DragHandle";
+import { submitCollection } from "../../../sync/ops";
 
 export default function RelationshipsTab() {
   const { relationships, setRelationships } = useDiagram();
@@ -42,7 +43,12 @@ export default function RelationshipsTab() {
           <SortableList
             keyPrefix="relationships-tab"
             items={relationships}
-            onChange={(newRelationships) => setRelationships(newRelationships)}
+            onChange={(newRelationships) => {
+              setRelationships(newRelationships);
+              // A reorder is not an add/update/delete of one relationship, so
+              // the backend gets the resulting ARRAY.
+              submitCollection("relationships", newRelationships);
+            }}
             afterChange={() => setSaveState(State.SAVING)}
             renderItem={(item) => (
               <div id={`scroll_ref_${item.id}`} key={"relationship_" + item.id}>

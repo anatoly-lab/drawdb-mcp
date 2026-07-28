@@ -1,20 +1,47 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { OrpcWsService, SINGLE_AUTHLESS_KEY } from "@orpc-ws/server-nestjs";
+import type { InferContractRouterInputs } from "@orpc/contract";
 import type { ClientContract } from "@drawdb-mcp/remote-control-contract";
 
+/** The input each server -> client wire command takes, keyed by command name. */
+export type PushInputs = InferContractRouterInputs<ClientContract>;
+/** A server -> client wire command name. */
+export type PushCommand = keyof PushInputs & string;
+
 /**
- * Facade over the ORPC WebSocket transport for talking to the DrawDB GUI.
+ * The backend's ONE-WAY mirror of committed state onto the DrawDB GUI.
  *
- * The GUI hosts the `clientContract` procedures (server -> client RPC); this
- * service holds the typed caller for the single authless connection and
- * preserves the public API the MCP tools were written against:
- *   - `isConnected()` — a live GUI connection exists.
- *   - `sendCommand(command, params)` — dynamic dispatch by wire-command name.
- *   - one typed wrapper per command (addTable, updateTable, ... importDBML).
+ * ## What changed in chunk 5, phase 3
  *
- * Error model: under ORPC the legacy `{ success, data, error }` envelope is
- * gone — resolution value IS the data, and a failed command rejects with the
- * ORPC error thrown by the GUI handler.
+ * This used to be the request path: an MCP tool called `addTable(...)`, the GUI
+ * did the work, and its answer WAS the tool's answer. It is now a PUSH FACADE.
+ * `DiagramStateService` owns the diagram; a tool applies its op there first and
+ * only then calls {@link push} so a connected GUI shows the same thing. The
+ * push is an echo of a decision already made, never the decision itself.
+ *
+ * Two consequences, and they are the point of the whole phase:
+ *
+ *   - **No GUI is not an error.** Every tool works headlessly; a push with
+ *     nobody listening is a debug log and a resolved promise.
+ *   - **A failed push is not a failed tool.** The state is already committed
+ *     and persisted. Rejecting the tool call would tell the caller its write
+ *     did not happen, which would be a lie. So failures are logged at `warn`
+ *     and swallowed.
+ *
+ * BE HONEST ABOUT WHAT A FAILED PUSH COSTS: the GUI is not notified and cannot
+ * detect it. Nothing on that side knows a message was meant for it, so the tab
+ * stays silently one change behind — no toast, no indicator — until something
+ * else resyncs it. Two things eventually do: a reconnect re-runs the handshake
+ * and adopts, and a LATER local edit that the backend rejects triggers the
+ * GUI's repair pull. Neither is prompt, and neither is guaranteed to happen at
+ * all in a quiet session. The invariant this design actually buys is narrower
+ * than "self-healing": the AUTHORITATIVE state is always right, and the tab
+ * converges on it the next time the two of them talk.
+ *
+ * `sendCommand` is PRIVATE now, and the 22 typed wrappers are gone: their only
+ * callers were the tools, which no longer ask the GUI for anything. `push` is
+ * the entire surface, and it is typed off the contract so a command name or
+ * payload that does not exist on the wire fails to compile.
  */
 @Injectable()
 export class DrawDBClientService {
@@ -32,21 +59,57 @@ export class DrawDBClientService {
   }
 
   /**
-   * Check if a DrawDB GUI client is connected
+   * Whether a DrawDB GUI is currently connected.
+   *
+   * KEPT, but demoted: nothing branches on it to decide whether a tool may run
+   * (that was the phase-2 guard, and it is exactly what made the server useless
+   * without a browser). It is a logging/skip signal for {@link push} and a
+   * diagnostic for callers that want to say "and the GUI saw it too".
    */
   isConnected(): boolean {
     return this.getClient() !== undefined;
   }
 
   /**
-   * Send a command to DrawDB and wait for the result.
+   * Mirror one committed change onto the GUI. NEVER THROWS.
    *
-   * Dynamic-dispatch escape hatch: `command` must be a procedure name of the
-   * client contract (the wire-command catalog). Prefer the typed wrappers.
-   * `params` is passed through as the procedure input — leave it undefined
-   * for no-input commands (getDiagram, exportSQL, exportDBML).
+   * @param command a `clientContract` procedure name — the wire-command catalog.
+   * @param params  the command's input, MATERIALIZED: for the `add*` commands
+   *   that means the finished entity (`{ data: finalTable }`), not the
+   *   two-phase `data: null` the tools used to send. The backend already minted
+   *   the ids and applied the defaults, so one push replaces the old
+   *   create-then-update round trip and the GUI ends up with byte-identical
+   *   entities instead of its own independently-created ones.
    */
-  async sendCommand<T = any>(command: string, params?: Record<string, any>): Promise<T> {
+  async push<K extends PushCommand>(command: K, params: PushInputs[K]): Promise<void> {
+    // EVERYTHING is inside the try, including the connection lookup: the
+    // NEVER-THROWS contract is only as good as its weakest line, and
+    // `getConnection` reaching into library state is not something this method
+    // should be assuming cannot fail.
+    try {
+      if (!this.getClient()) {
+        this.logger.debug(`No GUI connected; skipping push of ${command}`);
+        return;
+      }
+      await this.sendCommand(command, params);
+    } catch (error) {
+      // Deliberately not rethrown — see the class doc. The state is committed;
+      // this is the GUI failing to keep up, and the GUI has its own recovery.
+      this.logger.warn(
+        `Push of ${command} to the GUI failed (state is already committed): ${String(error)}`,
+      );
+    }
+  }
+
+  /**
+   * Invoke one server->client procedure and wait for it.
+   *
+   * PRIVATE since phase 3: the only legitimate reason to call the GUI is to
+   * mirror a committed change, which is what {@link push} is. A public escape
+   * hatch would let a future tool ask the GUI a question again and quietly
+   * reintroduce the browser dependency this phase removed.
+   */
+  private async sendCommand(command: string, params?: unknown): Promise<unknown> {
     const client = this.getClient();
     if (!client) {
       throw new Error(
@@ -56,7 +119,7 @@ export class DrawDBClientService {
 
     // The ORPC caller proxy is dynamic at runtime; the typed surface is
     // keyed by contract procedure names. This single cast is the seam that
-    // lets the string-based `sendCommand` API keep working.
+    // lets the string-based dispatch work.
     const procedures = client as unknown as Record<
       string,
       (input: unknown, options: { signal: AbortSignal }) => Promise<unknown>
@@ -74,166 +137,9 @@ export class DrawDBClientService {
       this.logger.debug(`Sending command: ${command}`);
       const result = await procedures[command](params, { signal: controller.signal });
       this.logger.debug(`Command ${command} succeeded`);
-      return result as T;
-    } catch (error) {
-      this.logger.error(`Command ${command} failed: ${String(error)}`);
-      throw error;
+      return result;
     } finally {
       clearTimeout(timer);
     }
-  }
-
-  /**
-   * Get the current diagram state
-   */
-  async getDiagram() {
-    return this.sendCommand("getDiagram");
-  }
-
-  /**
-   * Add a table to the diagram
-   */
-  async addTable(data: any, addToHistory = true) {
-    return this.sendCommand("addTable", { data, addToHistory });
-  }
-
-  /**
-   * Update a table
-   */
-  async updateTable(id: string, updates: any) {
-    return this.sendCommand("updateTable", { id, updates });
-  }
-
-  /**
-   * Delete a table
-   */
-  async deleteTable(id: string, addToHistory = true) {
-    return this.sendCommand("deleteTable", { id, addToHistory });
-  }
-
-  /**
-   * Add a field to a table
-   */
-  async addField(tableId: string, field: any) {
-    return this.sendCommand("addField", { tableId, field });
-  }
-
-  /**
-   * Update a field
-   */
-  async updateField(tableId: string, fieldId: string, updates: any) {
-    return this.sendCommand("updateField", { tableId, fieldId, updates });
-  }
-
-  /**
-   * Delete a field
-   */
-  async deleteField(tableId: string, fieldId: string, addToHistory = true) {
-    return this.sendCommand("deleteField", { tableId, fieldId, addToHistory });
-  }
-
-  /**
-   * Add a relationship
-   */
-  async addRelationship(data: any, addToHistory = true) {
-    return this.sendCommand("addRelationship", { data, addToHistory });
-  }
-
-  /**
-   * Update a relationship
-   */
-  async updateRelationship(id: string, updates: any) {
-    return this.sendCommand("updateRelationship", { id, updates });
-  }
-
-  /**
-   * Delete a relationship
-   */
-  async deleteRelationship(id: string, addToHistory = true) {
-    return this.sendCommand("deleteRelationship", { id, addToHistory });
-  }
-
-  /**
-   * Add an area
-   */
-  async addArea(data: any, addToHistory = true) {
-    return this.sendCommand("addArea", { data, addToHistory });
-  }
-
-  /**
-   * Update an area
-   */
-  async updateArea(id: string, updates: any) {
-    return this.sendCommand("updateArea", { id, updates });
-  }
-
-  /**
-   * Delete an area
-   */
-  async deleteArea(id: string, addToHistory = true) {
-    return this.sendCommand("deleteArea", { id, addToHistory });
-  }
-
-  /**
-   * Add a note
-   */
-  async addNote(data: any, addToHistory = true) {
-    return this.sendCommand("addNote", { data, addToHistory });
-  }
-
-  /**
-   * Update a note
-   */
-  async updateNote(id: string, updates: any) {
-    return this.sendCommand("updateNote", { id, updates });
-  }
-
-  /**
-   * Delete a note
-   */
-  async deleteNote(id: string, addToHistory = true) {
-    return this.sendCommand("deleteNote", { id, addToHistory });
-  }
-
-  /**
-   * Set database type
-   */
-  async setDatabase(database: string) {
-    return this.sendCommand("setDatabase", { database });
-  }
-
-  /**
-   * Get a specific table by ID or name
-   */
-  async getTable(tableId?: string, tableName?: string) {
-    return this.sendCommand("getTable", { tableId, tableName });
-  }
-
-  /**
-   * Import a complete diagram from JSON
-   */
-  async importDiagram(diagram: any, clearCurrent = true) {
-    return this.sendCommand("importDiagram", { diagram, clearCurrent });
-  }
-
-  /**
-   * Export diagram as SQL DDL statements
-   */
-  async exportSQL() {
-    return this.sendCommand("exportSQL");
-  }
-
-  /**
-   * Export diagram as DBML (Database Markup Language)
-   */
-  async exportDBML() {
-    return this.sendCommand("exportDBML");
-  }
-
-  /**
-   * Import diagram from DBML (Database Markup Language)
-   */
-  async importDBML(dbml: string, clearCurrent = true) {
-    return this.sendCommand("importDBML", { dbml, clearCurrent });
   }
 }

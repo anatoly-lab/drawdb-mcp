@@ -1,6 +1,19 @@
-export const defaultBlue = "#175e7a";
-export const defaultNoteTheme = "#fcf7ac";
-export const noteWidth = 180;
+// Domain constants live in @drawdb-mcp/diagram-core and are RE-EXPORTED here
+// so the ~60 files that already import from "data/constants" keep working and
+// the two copies cannot drift (chunk 3). Everything below the re-export is
+// GUI-only: Tailwind classes, canvas metrics and UI enums.
+export {
+  DB,
+  Cardinality,
+  Constraint,
+  defaultBlue,
+  defaultNoteTheme,
+  noteWidth,
+  tableHeaderHeight,
+  tableFieldHeight,
+  tableColorStripHeight,
+} from "@drawdb-mcp/diagram-core";
+
 export const noteRadius = 3;
 export const noteFold = 24;
 export const darkBgTheme = "#16161A";
@@ -16,28 +29,37 @@ export const geometricColor = "text-fuchsia-500";
 export const vectorColor = "text-slate-500";
 export const otherColor = "text-zinc-500";
 export const dateColor = "text-cyan-500";
-export const tableHeaderHeight = 50;
 export const tableWidth = 220;
 export const gridSize = 24;
 export const gridCircleRadius = 0.85;
-export const tableFieldHeight = 36;
-export const tableColorStripHeight = 7;
 export const pngExportPixelRatio = 4;
 export const minAreaSize = 120;
 
-export const Cardinality = {
-  ONE_TO_ONE: "one_to_one",
-  ONE_TO_MANY: "one_to_many",
-  MANY_TO_ONE: "many_to_one",
+/**
+ * Datatype colour token (see the core's `type-colors`) -> Tailwind class.
+ *
+ * The datatype tables moved into the core, so their `color` is now a semantic
+ * token instead of a class name; this is where the rendering decision comes
+ * back. `EditorCanvas/Table.jsx` is the only consumer.
+ */
+const typeColorClasses = {
+  string: stringColor,
+  int: intColor,
+  decimal: decimalColor,
+  boolean: booleanColor,
+  binary: binaryColor,
+  enumSet: enumSetColor,
+  document: documentColor,
+  networkId: networkIdColor,
+  geometric: geometricColor,
+  vector: vectorColor,
+  other: otherColor,
+  date: dateColor,
 };
 
-export const Constraint = {
-  NONE: "No action",
-  RESTRICT: "Restrict",
-  CASCADE: "Cascade",
-  SET_NULL: "Set null",
-  SET_DEFAULT: "Set default",
-};
+export function typeColorClass(token) {
+  return typeColorClasses[token];
+}
 
 export const Tab = {
   TABLES: "1",
@@ -101,16 +123,6 @@ export const SIDESHEET = {
   TODO: 1,
   TIMELINE: 2,
   VERSIONS: 3,
-};
-
-export const DB = {
-  MYSQL: "mysql",
-  POSTGRES: "postgresql",
-  MSSQL: "transactsql",
-  SQLITE: "sqlite",
-  MARIADB: "mariadb",
-  ORACLESQL: "oraclesql",
-  GENERIC: "generic",
 };
 
 export const IMPORT_FROM = {

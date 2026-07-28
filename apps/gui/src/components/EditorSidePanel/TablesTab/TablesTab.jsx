@@ -8,6 +8,7 @@ import { SortableList } from "../../SortableList/SortableList";
 import SearchBar from "./SearchBar";
 import Empty from "../Empty";
 import TableInfo from "./TableInfo";
+import { submitCollection } from "../../../sync/ops";
 
 export default function TablesTab() {
   const { tables, addTable, setTables } = useDiagram();
@@ -50,7 +51,12 @@ export default function TablesTab() {
           <SortableList
             keyPrefix="tables-tab"
             items={tables}
-            onChange={(newTables) => setTables(newTables)}
+            onChange={(newTables) => {
+              setTables(newTables);
+              // A reorder is not an add/update/delete of one table, so the
+              // backend gets the resulting ARRAY.
+              submitCollection("tables", newTables);
+            }}
             afterChange={() => setSaveState(State.SAVING)}
             renderItem={(item) => <TableListItem table={item} />}
           />

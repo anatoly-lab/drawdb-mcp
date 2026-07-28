@@ -1,5 +1,6 @@
 import { ORPCError } from "@orpc/client";
 import { createServerHandlerHook } from "@orpc-ws/react";
+import { runAsRemote } from "../sync/remoteOrigin";
 
 /**
  * The raw server->client handler hook for the remote-control connection,
@@ -17,11 +18,17 @@ const useRawServerHandler = createServerHandlerHook();
  * backend as `ORPCError` - ORPC deliberately masks unknown errors as a
  * message-less INTERNAL_SERVER_ERROR, which would strip all diagnostic
  * feedback from failed MCP tool calls.
+ *
+ * It is ALSO the single choke point for ECHO SUPPRESSION: every handler body
+ * runs inside `runAsRemote`, so the context mutations it performs are not
+ * submitted back to the backend as fresh ops (see ../sync/remoteOrigin.js).
+ * Wrapping here rather than in the nine handler hooks means a new handler
+ * cannot forget to do it.
  */
 export function useServerHandler(name, handler) {
   useRawServerHandler(name, async (input) => {
     try {
-      return await handler(input);
+      return await runAsRemote(() => handler(input));
     } catch (error) {
       if (error instanceof ORPCError) throw error;
       throw new ORPCError("BAD_REQUEST", {

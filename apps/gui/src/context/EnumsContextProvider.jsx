@@ -1,15 +1,23 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { Action, ObjectType } from "../data/constants";
 import { Toast } from "@douyinfe/semi-ui";
 import { useTranslation } from "react-i18next";
 import { useUndoRedo } from "../hooks";
-import { nanoid } from "nanoid";
+import { applyAddEnum, applyDeleteEnum, applyUpdateEnum } from "@drawdb-mcp/diagram-core";
+import { coreDeps } from "../utils/diagramCore";
+import { submitOp } from "../sync/opQueue";
+import { submitDerivedCollection } from "../sync/ops";
+import { syncCommittedCollection } from "../sync/committedCollections";
 import { EnumsContext } from "./EnumsContext";
 
 export default function EnumsContextProvider({ children }) {
   const { t } = useTranslation();
   const [enums, setEnums] = useState([]);
   const { setUndoStack, setRedoStack } = useUndoRedo();
+
+  // Keep the submit layer's view of `enums` tied to what the editor committed
+  // - see sync/committedCollections.js.
+  useEffect(() => syncCommittedCollection("enums", enums), [enums]);
 
   // `data`, when provided, is an undo/redo restore payload of the shape
   // { index, enum } - the enum object (with its original nanoid id) is
@@ -23,13 +31,21 @@ export default function EnumsContextProvider({ children }) {
         temp.splice(data.index, 0, data.enum);
         return temp;
       });
+      // Splice-at-index is not an op, so the backend gets the resulting ARRAY.
+      // DERIVED, so repeated restores in one tick compose; never computed from
+      // inside the updater above.
+      submitDerivedCollection("enums", (prev) => {
+        const temp = prev.slice();
+        temp.splice(data.index, 0, data.enum);
+        return temp;
+      });
     } else {
-      createdEnum = {
-        id: nanoid(),
-        name: `enum_${enums.length}`,
-        values: [],
-      };
+      // The default enum (nanoid id, `enum_<count>` name) is built by
+      // diagram-core; the append stays a functional setState.
+      createdEnum = applyAddEnum({ enums }, { type: "addEnum", data: null }, coreDeps).result;
       setEnums((prev) => [...prev, createdEnum]);
+      // MATERIALIZED add: the exact enum the GUI committed, id included.
+      submitOp({ type: "addEnum", data: createdEnum });
     }
     if (addToHistory) {
       setUndoStack((prev) => [
@@ -69,11 +85,26 @@ export default function EnumsContextProvider({ children }) {
       ]);
       setRedoStack([]);
     }
-    setEnums((prev) => prev.filter((e) => e.id !== id));
+    // Validate against the render-time snapshot first: core throws NOT_FOUND
+    // and that has to reach the caller, not blow up inside a state updater.
+    // (Result discarded - the commit re-runs core against the freshest slice
+    // so a concurrent add/update in the same batch is not reverted.)
+    const op = { type: "deleteEnum", id };
+    applyDeleteEnum({ enums }, op);
+    setEnums((prev) =>
+      // Tolerant here: a concurrent delete may already have removed it
+      // between validation and commit, which was the old filter's silent
+      // no-op rather than a render-killing throw.
+      prev.some((e) => e.id === id) ? applyDeleteEnum({ enums: prev }, op).enums : prev,
+    );
+    submitOp(op);
   };
 
   const updateEnum = useCallback((id, values) => {
-    setEnums((prev) => prev.map((e) => (e.id === id ? { ...e, ...values } : e)));
+    setEnums(
+      (prev) => applyUpdateEnum({ enums: prev }, { type: "updateEnum", id, updates: values }).enums,
+    );
+    submitOp({ type: "updateEnum", id, updates: values });
   }, []);
 
   return (

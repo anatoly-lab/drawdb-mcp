@@ -3,12 +3,16 @@ import { Tool } from "@rekog/mcp-nest";
 import type { Context } from "@rekog/mcp-nest";
 import { z } from "zod";
 import { DrawDBClientService } from "@/drawdb";
+import { DiagramStateService } from "@/diagram-state";
 
 @Injectable()
 export class AddTypeTool {
   private readonly logger = new Logger(AddTypeTool.name);
 
-  constructor(private readonly drawdbClient: DrawDBClientService) {}
+  constructor(
+    private readonly diagramState: DiagramStateService,
+    private readonly drawdbClient: DrawDBClientService,
+  ) {}
 
   @Tool({
     name: "add_type",
@@ -30,16 +34,11 @@ export class AddTypeTool {
   })
   async addType(input: any, context: Context) {
     try {
-      if (!this.drawdbClient.isConnected()) {
-        throw new Error(
-          "DrawDB client is not connected. Make sure the DrawDB frontend is running with remote control enabled.",
-        );
-      }
-
       await context.reportProgress({ progress: 10, total: 100 });
 
-      // Step 1: Create default type (frontend generates a nanoid string ID)
-      const createdType = await this.drawdbClient.sendCommand("addType", {
+      // Step 1: Create default type (the core mints a nanoid string ID).
+      const createdType = await this.diagramState.apply({
+        type: "addType",
         data: null,
         addToHistory: true,
       });
@@ -53,10 +52,14 @@ export class AddTypeTool {
         comment: input.comment || "",
       };
 
-      await this.drawdbClient.sendCommand("updateType", {
-        id: createdType.id,
-        updates,
-      });
+      await this.diagramState.apply({ type: "updateType", id: createdType.id, updates });
+
+      // ONE push of the finished type. Read back rather than reassembled: the
+      // core back-fills nanoid ids onto the type's fields on update, and the
+      // GUI must store the SAME ids.
+      const finalType =
+        this.diagramState.getState().types.find((t: any) => t.id === createdType.id) ?? createdType;
+      await this.drawdbClient.push("addType", { data: finalType, addToHistory: true });
 
       await context.reportProgress({ progress: 100, total: 100 });
 

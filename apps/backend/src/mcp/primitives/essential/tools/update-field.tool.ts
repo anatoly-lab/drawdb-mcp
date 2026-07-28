@@ -3,12 +3,16 @@ import { Tool } from "@rekog/mcp-nest";
 import type { Context } from "@rekog/mcp-nest";
 import { z } from "zod";
 import { DrawDBClientService } from "@/drawdb";
+import { DiagramStateService } from "@/diagram-state";
 
 @Injectable()
 export class UpdateFieldTool {
   private readonly logger = new Logger(UpdateFieldTool.name);
 
-  constructor(private readonly drawdbClient: DrawDBClientService) {}
+  constructor(
+    private readonly diagramState: DiagramStateService,
+    private readonly drawdbClient: DrawDBClientService,
+  ) {}
 
   @Tool({
     name: "update_field",
@@ -36,12 +40,6 @@ export class UpdateFieldTool {
   })
   async updateField(input: any, context: Context) {
     try {
-      if (!this.drawdbClient.isConnected()) {
-        throw new Error(
-          "DrawDB client is not connected. Make sure the DrawDB frontend is running with remote control enabled.",
-        );
-      }
-
       await context.reportProgress({ progress: 10, total: 100 });
 
       const updates: Record<string, any> = {};
@@ -58,7 +56,20 @@ export class UpdateFieldTool {
 
       await context.reportProgress({ progress: 50, total: 100 });
 
-      await this.drawdbClient.updateField(input.tableId, input.fieldId, updates);
+      await this.diagramState.apply({
+        type: "updateField",
+        tableId: input.tableId,
+        fieldId: input.fieldId,
+        updates,
+      });
+      // The GUI's own updateField handler runs the same `withTypeDefaults`
+      // backfill on a retype, so the raw `updates` land identically on both
+      // sides — no need to read the merged field back here.
+      await this.drawdbClient.push("updateField", {
+        tableId: input.tableId,
+        fieldId: input.fieldId,
+        updates,
+      });
 
       await context.reportProgress({ progress: 100, total: 100 });
 

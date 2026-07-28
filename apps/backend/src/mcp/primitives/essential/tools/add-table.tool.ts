@@ -2,23 +2,30 @@ import { Injectable, Logger } from "@nestjs/common";
 import { Tool } from "@rekog/mcp-nest";
 import type { Context } from "@rekog/mcp-nest";
 import { z } from "zod";
+import { selectTable } from "@drawdb-mcp/diagram-core";
 import { DrawDBClientService } from "@/drawdb";
+import { DiagramStateService } from "@/diagram-state";
 import { nanoid } from "nanoid";
 
 @Injectable()
 export class AddTableTool {
   private readonly logger = new Logger(AddTableTool.name);
 
-  constructor(private readonly drawdbClient: DrawDBClientService) {}
+  constructor(
+    private readonly diagramState: DiagramStateService,
+    private readonly drawdbClient: DrawDBClientService,
+  ) {}
 
   @Tool({
     name: "add_table",
     description:
       "Add a new table to the database diagram. Creates a table with specified fields at given coordinates.",
     parameters: z.object({
+      // A new table spawns at the canvas pan, and a backend with no viewport
+      // pans to the origin — so (0, 0), not the GUI's current scroll position.
       name: z.string().describe("Table name"),
-      x: z.number().optional().describe("X coordinate on canvas (optional, defaults to 100)"),
-      y: z.number().optional().describe("Y coordinate on canvas (optional, defaults to 100)"),
+      x: z.number().optional().describe("X coordinate on canvas (optional, defaults to 0)"),
+      y: z.number().optional().describe("Y coordinate on canvas (optional, defaults to 0)"),
       fields: z
         .array(
           z.object({
@@ -47,16 +54,17 @@ export class AddTableTool {
   })
   async addTable(input: any, context: Context) {
     try {
-      if (!this.drawdbClient.isConnected()) {
-        throw new Error(
-          "DrawDB client is not connected. Make sure the DrawDB frontend is running with remote control enabled.",
-        );
-      }
-
       await context.reportProgress({ progress: 10, total: 100 });
 
-      // Step 1: Create default table (frontend generates ID automatically)
-      const createdTable = await this.drawdbClient.addTable(null, true);
+      // Step 1: create a DEFAULT table so the core mints the id (and the
+      // default `id` field) exactly as the GUI's two-phase add always has.
+      // Both steps are ops on the backend's own state now; only the RESULT is
+      // pushed.
+      const createdTable = await this.diagramState.apply({
+        type: "addTable",
+        data: null,
+        addToHistory: true,
+      });
 
       if (!createdTable || !createdTable.id) {
         throw new Error("Failed to create table: invalid response from frontend");
@@ -86,7 +94,15 @@ export class AddTableTool {
         color: input.color || createdTable.color,
       };
 
-      await this.drawdbClient.updateTable(createdTable.id, updates);
+      await this.diagramState.apply({ type: "updateTable", id: createdTable.id, updates });
+
+      // ONE push replaces the old create-then-update round trip: the backend
+      // already holds the finished table, so the GUI is handed that exact
+      // entity instead of building its own default and being patched. It is
+      // read back from COMMITTED state rather than reassembled here, so the two
+      // sides store byte-for-byte the same thing.
+      const finalTable = selectTable(this.diagramState.getState(), { tableId: createdTable.id });
+      await this.drawdbClient.push("addTable", { data: finalTable, addToHistory: true });
 
       await context.reportProgress({ progress: 100, total: 100 });
 

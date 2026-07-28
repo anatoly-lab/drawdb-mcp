@@ -1,9 +1,22 @@
-import { useState } from "react";
-import { Action, DB, ObjectType, defaultBlue } from "../data/constants";
+import { useEffect, useState } from "react";
+import {
+  applyAddRelationship,
+  applyAddTable,
+  applyDeleteField,
+  applyDeleteRelationship,
+  applyDeleteTable,
+  applyUpdateField,
+  applyUpdateRelationship,
+  applyUpdateTable,
+} from "@drawdb-mcp/diagram-core";
+import { Action, DB, ObjectType } from "../data/constants";
 import { useTransform, useUndoRedo, useSelect } from "../hooks";
 import { Toast } from "@douyinfe/semi-ui";
 import { useTranslation } from "react-i18next";
-import { nanoid } from "nanoid";
+import { coreDeps, coreDepsAtPan } from "../utils/diagramCore";
+import { submitOp } from "../sync/opQueue";
+import { submitDerivedCollection } from "../sync/ops";
+import { syncCommittedCollection } from "../sync/committedCollections";
 import { DiagramContext } from "./DiagramContext";
 
 export default function DiagramContextProvider({ children }) {
@@ -15,42 +28,63 @@ export default function DiagramContextProvider({ children }) {
   const { setUndoStack, setRedoStack } = useUndoRedo();
   const { selectedElement, setSelectedElement } = useSelect();
 
+  // Keep the submit layer's view of these collections tied to what the editor
+  // actually committed - see sync/committedCollections.js.
+  useEffect(() => syncCommittedCollection("tables", tables), [tables]);
+  useEffect(() => syncCommittedCollection("relationships", relationships), [relationships]);
+
   const addTable = (data, addToHistory = true) => {
     if (data) {
+      // TOLERANCE: `duplicate`/`paste` in ControlPanel call this with a BARE
+      // table instead of the `{ table, index }` restore shape, which used to
+      // splice `undefined` into the array (a pre-existing upstream crash).
+      // Bail before touching anything so the bug stays local instead of also
+      // poisoning the backend with a malformed collection.
+      if (data.table == null) return undefined;
+      // UI-only: an undo/redo restore (or paste/duplicate) re-inserting a
+      // ready-made table at a recorded index. Not expressible as a core op.
       setTables((prev) => {
         const temp = prev.slice();
         temp.splice(data.index, 0, data.table);
         return temp;
       });
+      // ...so the backend gets the resulting ARRAY instead. DERIVED, so that
+      // several restores in one tick compose; never computed from inside the
+      // updater above.
+      submitDerivedCollection("tables", (prev) => {
+        const temp = prev.slice();
+        temp.splice(data.index, 0, data.table);
+        return temp;
+      });
+      if (addToHistory) {
+        // Only reachable from a materialized `addTable` push (the undo/redo
+        // restores all pass `false`), which wants its own undo entry.
+        setUndoStack((prev) => [
+          ...prev,
+          {
+            data: { table: data.table, index: data.index },
+            action: Action.ADD,
+            element: ObjectType.TABLE,
+            message: t("add_table"),
+          },
+        ]);
+        setRedoStack([]);
+      }
       return data.table;
     }
 
-    const id = nanoid();
-    const newTable = {
-      id,
-      name: `table_${id}`,
-      x: transform.pan.x,
-      y: transform.pan.y,
-      locked: false,
-      fields: [
-        {
-          name: "id",
-          type: database === DB.GENERIC ? "INT" : "INTEGER",
-          default: "",
-          check: "",
-          primary: true,
-          unique: false,
-          unsigned: true,
-          notNull: true,
-          increment: true,
-          comment: "",
-          id: nanoid(),
-        },
-      ],
-      comment: "",
-      indices: [],
-      color: defaultBlue,
-    };
+    // The default table (ids, `table_<id>`, INT/INTEGER pk field, colour) is
+    // built by diagram-core. Only `.result` is used, and the construction
+    // reads nothing but `database` (the id is a nanoid) - so the empty
+    // `tables` satisfies the slice type without manufacturing a dependency on
+    // the live array. The append below stays a functional setState so batched
+    // updates keep composing and `insertedIndex` still comes from the state
+    // React is actually committing against.
+    const { result: newTable } = applyAddTable(
+      { database, tables: [] },
+      { type: "addTable", data: null },
+      coreDepsAtPan(transform.pan),
+    );
     let insertedIndex;
     setTables((prev) => {
       insertedIndex = prev.length;
@@ -68,6 +102,10 @@ export default function DiagramContextProvider({ children }) {
       ]);
       setRedoStack([]);
     }
+    // MATERIALIZED add: the op carries the exact table the GUI just committed,
+    // so the backend appends that entity verbatim instead of minting its own
+    // ids, name and position.
+    submitOp({ type: "addTable", data: newTable });
     return newTable;
   };
 
@@ -97,10 +135,30 @@ export default function DiagramContextProvider({ children }) {
       setRedoStack([]);
       Toast.success(t("table_deleted"));
     }
-    setRelationships((prevR) =>
-      prevR.filter((e) => !(e.startTableId === id || e.endTableId === id)),
+    // Core owns the removal + the "drop every relationship touching this
+    // table" cascade. Validate against the render-time snapshot first (core
+    // throws NOT_FOUND, and that has to reach the MCP caller rather than blow
+    // up inside a state updater); the two commits below then re-run core
+    // against the freshest slice React hands them, so a concurrent edit to
+    // the other slice is not reverted.
+    const op = { type: "deleteTable", id };
+    applyDeleteTable({ tables, relationships }, op);
+    // Each half consumes only what it takes from the result, and the cascade
+    // is keyed on `op.id` alone, so mixed-freshness slices are safe. `tables`
+    // here is the validated snapshot, so this call cannot throw.
+    setRelationships(
+      (prevR) => applyDeleteTable({ tables, relationships: prevR }, op).relationships,
     );
-    setTables((prev) => prev.filter((e) => e.id !== id));
+    setTables((prevT) =>
+      // Tolerant: a concurrent delete may already have removed the table
+      // between validation and commit, which was the old filter's silent
+      // no-op rather than a render-killing throw.
+      prevT.some((t) => t.id === id)
+        ? applyDeleteTable({ tables: prevT, relationships }, op).tables
+        : prevT,
+    );
+    // One op for both halves: the core cascades the relationships itself.
+    submitOp(op);
     if (id === selectedElement.id) {
       setSelectedElement((prev) => ({
         ...prev,
@@ -112,23 +170,32 @@ export default function DiagramContextProvider({ children }) {
   };
 
   const updateTable = (id, updatedValues) => {
-    setTables((prev) => prev.map((t) => (t.id === id ? { ...t, ...updatedValues } : t)));
+    setTables(
+      (prev) =>
+        applyUpdateTable({ tables: prev }, { type: "updateTable", id, updates: updatedValues })
+          .tables,
+    );
+    submitOp({ type: "updateTable", id, updates: updatedValues });
   };
 
   const updateField = (tid, fid, updatedValues) => {
-    setTables((prev) =>
-      prev.map((table) => {
-        if (tid === table.id) {
-          return {
-            ...table,
-            fields: table.fields.map((field) =>
-              fid === field.id ? { ...field, ...updatedValues } : field,
-            ),
-          };
-        }
-        return table;
-      }),
+    setTables(
+      (prev) =>
+        applyUpdateField(
+          { database, tables: prev },
+          { type: "updateField", tableId: tid, fieldId: fid, updates: updatedValues },
+          // `coreDeps` keeps applyFieldTypeDefaults at the core's identity
+          // default: GUI-originated retypes already write their own `size`
+          // (TableField.jsx). The MCP path injects the backfill instead.
+          coreDeps,
+        ).tables,
     );
+    // The backend runs `withTypeDefaults` on a retype where the GUI does not.
+    // Not a divergence in practice: the GUI's only retype path (TableField's
+    // type picker) writes `size` itself, and the enum/type rename cascades
+    // pass a custom type name that is absent from `dbToTypes` - both leave
+    // `withTypeDefaults` as the identity.
+    submitOp({ type: "updateField", tableId: tid, fieldId: fid, updates: updatedValues });
   };
 
   const deleteField = (field, tid, addToHistory = true) => {
@@ -163,18 +230,26 @@ export default function DiagramContextProvider({ children }) {
       ]);
       setRedoStack([]);
     }
-    setRelationships((prev) =>
-      prev.filter(
-        (e) =>
-          !(
-            (e.startTableId === tid && e.startFieldId === field.id) ||
-            (e.endTableId === tid && e.endFieldId === field.id)
-          ),
-      ),
+    // Core owns the removal + the relationship cascade for this table/field
+    // pair. Same shape as deleteTable: validate against the render-time
+    // snapshot (core throws NOT_FOUND), then commit each slice through a
+    // functional updater so concurrent edits are not reverted. The cascade is
+    // keyed on `op.tableId`/`op.fieldId` alone, so mixed-freshness slices are
+    // safe.
+    const op = { type: "deleteField", tableId: tid, fieldId: field.id };
+    applyDeleteField({ tables, relationships }, op);
+    // `tables` is the validated snapshot, so this call cannot throw.
+    setRelationships(
+      (prevR) => applyDeleteField({ tables, relationships: prevR }, op).relationships,
     );
-    updateTable(tid, {
-      fields: fields.filter((e) => e.id !== field.id),
-    });
+    setTables((prevT) =>
+      // Tolerant: a concurrent delete may already have removed the field.
+      prevT.find((t) => t.id === tid)?.fields.some((f) => f.id === field.id)
+        ? applyDeleteField({ tables: prevT, relationships }, op).tables
+        : prevT,
+    );
+    // One op for both halves: the core cascades the relationships itself.
+    submitOp(op);
   };
 
   const addRelationship = (data, addToHistory = true) => {
@@ -182,7 +257,13 @@ export default function DiagramContextProvider({ children }) {
       let insertedIndex;
       setRelationships((prev) => {
         insertedIndex = prev.length;
-        return [...prev, data];
+        // Skip-on-duplicate: core REJECTS a verbatim append whose id is taken,
+        // and a throw inside an updater takes down the render instead of
+        // reaching the caller. React may also re-invoke this updater
+        // (StrictMode), which would otherwise fail the second pass.
+        if (prev.some((r) => r.id === data.id)) return prev;
+        return applyAddRelationship({ relationships: prev }, { type: "addRelationship", data })
+          .relationships;
       });
       setUndoStack((prev) => [
         ...prev,
@@ -197,8 +278,20 @@ export default function DiagramContextProvider({ children }) {
         },
       ]);
       setRedoStack([]);
+      submitOp({ type: "addRelationship", data });
     } else {
+      // UI-only undo/redo restore: re-insert at the recorded index. Core
+      // deliberately deviates here (it always appends), so this branch is not
+      // routed through it - see apply/relationships.ts.
       setRelationships((prev) => {
+        const temp = prev.slice();
+        temp.splice(data.index, 0, data.relationship || data);
+        return temp;
+      });
+      // ...and for the same reason the backend gets the resulting ARRAY.
+      // DERIVED: undoing a table deletion restores the cascaded relationships
+      // one call at a time, so each SET must build on the previous one.
+      submitDerivedCollection("relationships", (prev) => {
         const temp = prev.slice();
         temp.splice(data.index, 0, data.relationship || data);
         return temp;
@@ -225,7 +318,20 @@ export default function DiagramContextProvider({ children }) {
       ]);
       setRedoStack([]);
     }
-    setRelationships((prev) => prev.filter((e) => e.id !== id));
+    // Validate against the render-time snapshot first (core throws
+    // NOT_FOUND, and that has to reach the MCP caller rather than blow up
+    // inside a state updater); the commit re-runs core against the freshest
+    // slice so a concurrent add is not reverted.
+    const op = { type: "deleteRelationship", id };
+    applyDeleteRelationship({ relationships }, op);
+    setRelationships((prev) =>
+      // Tolerant: a concurrent delete may already have removed it between
+      // validation and commit, which was the old filter's silent no-op.
+      prev.some((r) => r.id === id)
+        ? applyDeleteRelationship({ relationships: prev }, op).relationships
+        : prev,
+    );
+    submitOp(op);
     if (selectedElement.element === ObjectType.RELATIONSHIP && selectedElement.id === id) {
       setSelectedElement((prev) => ({
         ...prev,
@@ -237,7 +343,14 @@ export default function DiagramContextProvider({ children }) {
   };
 
   const updateRelationship = (id, updatedValues) => {
-    setRelationships((prev) => prev.map((t) => (t.id === id ? { ...t, ...updatedValues } : t)));
+    setRelationships(
+      (prev) =>
+        applyUpdateRelationship(
+          { relationships: prev },
+          { type: "updateRelationship", id, updates: updatedValues },
+        ).relationships,
+    );
+    submitOp({ type: "updateRelationship", id, updates: updatedValues });
   };
 
   return (

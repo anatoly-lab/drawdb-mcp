@@ -3,12 +3,16 @@ import { Tool } from "@rekog/mcp-nest";
 import type { Context } from "@rekog/mcp-nest";
 import { z } from "zod";
 import { DrawDBClientService } from "@/drawdb";
+import { DiagramStateService } from "@/diagram-state";
 
 @Injectable()
 export class DeleteTableTool {
   private readonly logger = new Logger(DeleteTableTool.name);
 
-  constructor(private readonly drawdbClient: DrawDBClientService) {}
+  constructor(
+    private readonly diagramState: DiagramStateService,
+    private readonly drawdbClient: DrawDBClientService,
+  ) {}
 
   @Tool({
     name: "delete_table",
@@ -20,15 +24,14 @@ export class DeleteTableTool {
   })
   async deleteTable(input: any, context: Context) {
     try {
-      if (!this.drawdbClient.isConnected()) {
-        throw new Error(
-          "DrawDB client is not connected. Make sure the DrawDB frontend is running with remote control enabled.",
-        );
-      }
-
       await context.reportProgress({ progress: 25, total: 100 });
 
-      await this.drawdbClient.deleteTable(input.tableId, true);
+      await this.diagramState.apply({
+        type: "deleteTable",
+        id: input.tableId,
+        addToHistory: true,
+      });
+      await this.drawdbClient.push("deleteTable", { id: input.tableId, addToHistory: true });
 
       await context.reportProgress({ progress: 100, total: 100 });
 

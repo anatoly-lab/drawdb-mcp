@@ -2,13 +2,13 @@ import { Injectable, Logger } from "@nestjs/common";
 import { Tool } from "@rekog/mcp-nest";
 import type { Context } from "@rekog/mcp-nest";
 import { z } from "zod";
-import { DrawDBClientService } from "@/drawdb";
+import { DiagramStateService } from "@/diagram-state";
 
 @Injectable()
 export class GetDiagramTool {
   private readonly logger = new Logger(GetDiagramTool.name);
 
-  constructor(private readonly drawdbClient: DrawDBClientService) {}
+  constructor(private readonly diagramState: DiagramStateService) {}
 
   @Tool({
     name: "get_diagram",
@@ -18,15 +18,12 @@ export class GetDiagramTool {
   })
   async getDiagram(_input: any, context: Context) {
     try {
-      if (!this.drawdbClient.isConnected()) {
-        throw new Error(
-          "DrawDB client is not connected. Make sure the DrawDB frontend is running with remote control enabled.",
-        );
-      }
-
       await context.reportProgress({ progress: 25, total: 100 });
 
-      const diagram = await this.drawdbClient.getDiagram();
+      // Pure read straight off the authoritative state. No GUI required, and
+      // no queue hop: `getState()` always returns a whole committed snapshot
+      // (see DiagramStateService, "Reads bypass the queue").
+      const diagram = this.diagramState.getState();
 
       await context.reportProgress({ progress: 100, total: 100 });
 

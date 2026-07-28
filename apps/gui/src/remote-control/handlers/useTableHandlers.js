@@ -1,3 +1,4 @@
+import { selectTable } from "@drawdb-mcp/diagram-core";
 import { useDiagram } from "../../hooks";
 import { useServerHandler } from "../ws";
 
@@ -9,12 +10,17 @@ export default function useTableHandlers() {
   const diagram = useDiagram();
 
   useServerHandler("addTable", (params) => {
-    // Two-phase add: the backend only ever sends `data: null` (the GUI
-    // creates a default table and returns it; the real name/fields arrive in
-    // a follow-up updateTable). Non-null data would be misread by the
-    // context's add() as an undo/redo `{index, table}` shape, so reject it.
+    // Two modes, matching the op:
+    //   - `data: null` -> two-phase add. The GUI creates a default table and
+    //     returns it; the real name/fields arrive in a follow-up updateTable.
+    //   - `data: <table>` -> MATERIALIZED append of that exact entity. The
+    //     context's `data` branch takes the undo/redo `{table, index}` shape,
+    //     so the append index is supplied here.
     if (params.data != null) {
-      throw new Error("addTable with non-null data is not supported");
+      return diagram.addTable(
+        { table: params.data, index: diagram.tables.length },
+        params.addToHistory ?? true,
+      );
     }
     return diagram.addTable(null, params.addToHistory ?? true);
   });
@@ -27,18 +33,12 @@ export default function useTableHandlers() {
     diagram.deleteTable(params.id, params.addToHistory ?? true);
   });
 
-  useServerHandler("getTable", (params) => {
-    let table = null;
-    if (params.tableId) {
-      table = diagram.tables.find((t) => t.id === params.tableId);
-    } else if (params.tableName) {
-      table = diagram.tables.find((t) => t.name === params.tableName);
-    }
-
-    if (!table) {
-      throw new Error(`Table not found: ${params.tableId || params.tableName}`);
-    }
-
-    return table;
-  });
+  useServerHandler("getTable", (params) =>
+    // Lookup-by-id-then-name (and the "Table not found: <id|name>" message)
+    // is diagram-core's selector.
+    selectTable(
+      { tables: diagram.tables },
+      { tableId: params.tableId, tableName: params.tableName },
+    ),
+  );
 }

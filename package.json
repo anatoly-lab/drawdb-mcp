@@ -11,11 +11,13 @@
     "build": "turbo run build",
     "dev": "turbo run dev",
     "lint": "turbo run lint",
+    "type-check": "turbo run type-check",
     "format": "prettier --write \"**/*.{ts,tsx,js,jsx,md,json}\"",
     "clean": "turbo run clean && rm -rf node_modules",
     "gui:dev": "turbo run dev --filter=gui",
     "backend:dev": "turbo run dev --filter=backend",
     "backend:inspector": "pnpm --filter backend inspector:http",
+    "test": "turbo run test --filter=!@drawdb-mcp/e2e",
     "test:e2e": "turbo run test --filter=@drawdb-mcp/e2e",
     "test:e2e:ci": "turbo run test:ci --filter=@drawdb-mcp/e2e",
     "upgrade:interactive": "pnpm update --recursive --interactive --latest"
@@ -23,6 +25,13 @@
   "devDependencies": {
     "prettier": "^3.9.4",
     "turbo": "^2.10.2"
+  },
+  "pnpm": {
+    "overrides": {
+      "@orpc/client": "1.14.12",
+      "@orpc/contract": "1.14.12",
+      "@orpc/server": "1.14.12"
+    }
   },
   "engines": {
     "node": "^20.19.0 || >=22.22.0",

@@ -3,13 +3,17 @@ import { Tool } from "@rekog/mcp-nest";
 import type { Context } from "@rekog/mcp-nest";
 import { z } from "zod";
 import { DrawDBClientService } from "@/drawdb";
+import { DiagramStateService } from "@/diagram-state";
 import { nanoid } from "nanoid";
 
 @Injectable()
 export class AddRelationshipTool {
   private readonly logger = new Logger(AddRelationshipTool.name);
 
-  constructor(private readonly drawdbClient: DrawDBClientService) {}
+  constructor(
+    private readonly diagramState: DiagramStateService,
+    private readonly drawdbClient: DrawDBClientService,
+  ) {}
 
   @Tool({
     name: "add_relationship",
@@ -40,12 +44,6 @@ export class AddRelationshipTool {
   })
   async addRelationship(input: any, context: Context) {
     try {
-      if (!this.drawdbClient.isConnected()) {
-        throw new Error(
-          "DrawDB client is not connected. Make sure the DrawDB frontend is running with remote control enabled.",
-        );
-      }
-
       await context.reportProgress({ progress: 10, total: 100 });
 
       const relationshipId = nanoid();
@@ -63,7 +61,17 @@ export class AddRelationshipTool {
 
       await context.reportProgress({ progress: 50, total: 100 });
 
-      await this.drawdbClient.addRelationship(relationshipData, true);
+      // Single-shot: the entity is already materialized here, so the op and
+      // the push carry the same object.
+      await this.diagramState.apply({
+        type: "addRelationship",
+        data: relationshipData,
+        addToHistory: true,
+      });
+      await this.drawdbClient.push("addRelationship", {
+        data: relationshipData,
+        addToHistory: true,
+      });
 
       await context.reportProgress({ progress: 100, total: 100 });
 

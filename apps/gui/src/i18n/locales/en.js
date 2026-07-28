@@ -276,6 +276,7 @@ const en = {
     insert_sql: "Insert SQL",
     upload_file: "Upload file",
     show_comments: "Show comments",
+    diagram_sync_failed: "Diagram sync with the AI assistant failed",
   },
 };
 

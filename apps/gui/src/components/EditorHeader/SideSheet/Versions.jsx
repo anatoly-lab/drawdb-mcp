@@ -24,7 +24,8 @@ import {
 } from "../../../hooks";
 import { databases } from "../../../data/databases";
 import { loadCache, saveCache } from "../../../utils/cache";
-import { ensureEnumIds, ensureTypeIds } from "../../../utils/ensureIds";
+import { ensureEnumIds, ensureTypeIds } from "@drawdb-mcp/diagram-core";
+import { submitDocument } from "../../../sync/ops";
 
 const LIMIT = 10;
 
@@ -93,13 +94,29 @@ export default function Versions({ open, title, setTitle }) {
         setNotes(parsedDiagram.notes);
         setTitle(parsedDiagram.title);
 
+        // `ensureTypeIds`/`ensureEnumIds` MINT ids, so they run once and the
+        // same arrays feed both the setter and the DOC op below.
+        let nextTypes = types;
+        let nextEnums = enums;
         if (databases[database].hasTypes) {
-          setTypes(ensureTypeIds(parsedDiagram.types));
+          nextTypes = ensureTypeIds(parsedDiagram.types);
+          setTypes(nextTypes);
         }
 
         if (databases[database].hasEnums) {
-          setEnums(ensureEnumIds(parsedDiagram.enums));
+          nextEnums = ensureEnumIds(parsedDiagram.enums);
+          setEnums(nextEnums);
         }
+
+        submitDocument({
+          database,
+          tables: parsedDiagram.tables,
+          relationships: parsedDiagram.relationships,
+          areas: parsedDiagram.subjectAreas,
+          notes: parsedDiagram.notes,
+          enums: nextEnums,
+          types: nextTypes,
+        });
       } catch {
         Toast.error(t("failed_to_load_diagram"));
       } finally {
@@ -119,6 +136,8 @@ export default function Versions({ open, title, setTitle }) {
       setTypes,
       setEnums,
       setTitle,
+      types,
+      enums,
     ],
   );
 

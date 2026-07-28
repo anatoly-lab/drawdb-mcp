@@ -1,15 +1,23 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { Action, ObjectType } from "../data/constants";
 import { useUndoRedo } from "../hooks";
 import { Toast } from "@douyinfe/semi-ui";
 import { useTranslation } from "react-i18next";
-import { nanoid } from "nanoid";
+import { applyAddType, applyDeleteType, applyUpdateType } from "@drawdb-mcp/diagram-core";
+import { coreDeps, replayingIds } from "../utils/diagramCore";
+import { submitOp } from "../sync/opQueue";
+import { submitDerivedCollection } from "../sync/ops";
+import { syncCommittedCollection } from "../sync/committedCollections";
 import { TypesContext } from "./TypesContext";
 
 export default function TypesContextProvider({ children }) {
   const { t } = useTranslation();
   const [types, setTypes] = useState([]);
   const { setUndoStack, setRedoStack } = useUndoRedo();
+
+  // Keep the submit layer's view of `types` tied to what the editor committed
+  // - see sync/committedCollections.js.
+  useEffect(() => syncCommittedCollection("types", types), [types]);
 
   // `data`, when provided, is an undo/redo restore payload of the shape
   // { index, type } - the type object (with its original nanoid id) is
@@ -23,14 +31,22 @@ export default function TypesContextProvider({ children }) {
         temp.splice(data.index, 0, data.type);
         return temp;
       });
+      // Splice-at-index is not an op, so the backend gets the resulting ARRAY.
+      // DERIVED, so repeated restores in one tick compose; never computed from
+      // inside the updater above.
+      submitDerivedCollection("types", (prev) => {
+        const temp = prev.slice();
+        temp.splice(data.index, 0, data.type);
+        return temp;
+      });
     } else {
-      createdType = {
-        id: nanoid(),
-        name: `type_${types.length}`,
-        fields: [],
-        comment: "",
-      };
+      // The default type (nanoid id, `type_<count>` name, empty fields and
+      // comment) is built by diagram-core; the append stays a functional
+      // setState.
+      createdType = applyAddType({ types }, { type: "addType", data: null }, coreDeps).result;
       setTypes((prev) => [...prev, createdType]);
+      // MATERIALIZED add: the exact type the GUI committed, id included.
+      submitOp({ type: "addType", data: createdType });
     }
     if (addToHistory) {
       setUndoStack((prev) => [
@@ -75,17 +91,74 @@ export default function TypesContextProvider({ children }) {
       ]);
       setRedoStack([]);
     }
-    setTypes((prev) => prev.filter((e, i) => (typeof id === "number" ? i !== id : e.id !== id)));
+    if (typeof id === "number") {
+      // UI-only legacy index shim - core is string-id only by design.
+      setTypes((prev) => prev.filter((e, i) => i !== id));
+      // ...and nothing on the wire can express "delete by index", so the
+      // backend gets the resulting ARRAY instead.
+      submitDerivedCollection("types", (prev) => prev.filter((e, i) => i !== id));
+    } else {
+      // Validate against the render-time snapshot first: core throws
+      // NOT_FOUND and that has to reach the caller, not blow up inside a
+      // state updater. (Result discarded - the commit re-runs core against
+      // the freshest slice so a concurrent add/update in the same batch is
+      // not reverted.)
+      const op = { type: "deleteType", id };
+      applyDeleteType({ types }, op);
+      setTypes((prev) =>
+        // Tolerant here: a concurrent delete may already have removed it
+        // between validation and commit, which was the old filter's silent
+        // no-op rather than a render-killing throw.
+        prev.some((e) => e.id === id) ? applyDeleteType({ types: prev }, op).types : prev,
+      );
+      submitOp(op);
+    }
   };
 
-  const updateType = useCallback((id, values) => {
-    setTypes((prev) =>
-      prev.map((item, index) => {
-        const isMatch = typeof id === "number" ? index === id : item.id === id;
-        return isMatch ? { ...item, ...values } : item;
-      }),
-    );
-  }, []);
+  const updateType = useCallback(
+    (id, values) => {
+      if (typeof id === "number") {
+        // UI-only legacy index shim - core is string-id only by design, so the
+        // index branch keeps its own map (and, like today, no field-id
+        // back-fill).
+        setTypes((prev) =>
+          prev.map((item, index) => (index === id ? { ...item, ...values } : item)),
+        );
+        // Nothing on the wire can address a type by index, so the backend gets
+        // the resulting ARRAY instead.
+        submitDerivedCollection("types", (prev) =>
+          prev.map((item, index) => (index === id ? { ...item, ...values } : item)),
+        );
+        return;
+      }
+      // `applyUpdateType` mints nanoids for incoming type fields that lack one,
+      // and this call has to live inside the updater (React may re-run it). A
+      // pinned, replaying generator keeps the updater pure across React's
+      // repeat invocations.
+      const generateId = replayingIds();
+      const op = { type: "updateType", id, updates: values };
+      setTypes((prev) => {
+        generateId.rewind();
+        return applyUpdateType({ types: prev }, op, { ...coreDeps, generateId }).types;
+      });
+      if (values?.fields) {
+        // A `fields` update makes the backend mint its OWN ids for fields that
+        // arrive without one, and those cannot be made to match the ids this
+        // generator just replayed. So ship the resulting ARRAY (which already
+        // carries them) rather than the op.
+        submitDerivedCollection("types", (prev) => {
+          generateId.rewind();
+          return applyUpdateType({ types: prev }, op, { ...coreDeps, generateId }).types;
+        });
+      } else {
+        submitOp(op);
+      }
+    },
+    // No dependency on `types`: every branch above derives from the submit
+    // layer's chained value (sync/committedCollections.js), not from a render
+    // snapshot, so the callback identity stays stable as it always was.
+    [],
+  );
 
   return (
     <TypesContext.Provider

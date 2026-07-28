@@ -2,13 +2,19 @@ import { Injectable, Logger } from "@nestjs/common";
 import { Tool } from "@rekog/mcp-nest";
 import type { Context } from "@rekog/mcp-nest";
 import { z } from "zod";
+import type { DrawDBType } from "@drawdb-mcp/diagram-core";
 import { DrawDBClientService } from "@/drawdb";
+import type { PushInputs } from "@/drawdb";
+import { DiagramStateService } from "@/diagram-state";
 
 @Injectable()
 export class UpdateTypeTool {
   private readonly logger = new Logger(UpdateTypeTool.name);
 
-  constructor(private readonly drawdbClient: DrawDBClientService) {}
+  constructor(
+    private readonly diagramState: DiagramStateService,
+    private readonly drawdbClient: DrawDBClientService,
+  ) {}
 
   @Tool({
     name: "update_type",
@@ -31,12 +37,6 @@ export class UpdateTypeTool {
   })
   async updateType(input: any, context: Context) {
     try {
-      if (!this.drawdbClient.isConnected()) {
-        throw new Error(
-          "DrawDB client is not connected. Make sure the DrawDB frontend is running with remote control enabled.",
-        );
-      }
-
       await context.reportProgress({ progress: 25, total: 100 });
 
       const updates: any = {};
@@ -44,10 +44,17 @@ export class UpdateTypeTool {
       if (input.fields !== undefined) updates.fields = input.fields;
       if (input.comment !== undefined) updates.comment = input.comment;
 
-      await this.drawdbClient.sendCommand("updateType", {
-        id: input.typeId,
-        updates,
-      });
+      await this.diagramState.apply({ type: "updateType", id: input.typeId, updates });
+
+      // Push the STORED type fields, not the raw `updates`: the core mints
+      // nanoid ids for fields that arrive without one, and each side minting its
+      // own would leave the two with different field ids for the same type.
+      const stored: DrawDBType | undefined = this.diagramState
+        .getState()
+        .types.find((t) => t.id === input.typeId);
+      const pushedUpdates: PushInputs["updateType"]["updates"] =
+        stored && updates.fields !== undefined ? { ...updates, fields: stored.fields } : updates;
+      await this.drawdbClient.push("updateType", { id: input.typeId, updates: pushedUpdates });
 
       await context.reportProgress({ progress: 100, total: 100 });
 

@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_call:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Fast feedback: package unit tests only. Deliberately kept OUT of e2e.yml
+  # so it never waits on the Docker image build.
+  unit:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 8.15.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
+
+      # The package lint scripts run eslint with --fix (local convention), so
+      # fixable violations would be silently rewritten in the runner and exit
+      # 0. Failing on a dirty tree keeps the gate honest.
+      - name: Lint
+        run: pnpm lint && git diff --exit-code
+
+      # Workspaces with a `type-check` script: backend, the contract and
+      # diagram-core. The GUI is plain JS/JSX — nothing type-checks it.
+      - name: Type-check
+        run: pnpm type-check
+
+      # Every workspace with a `test` script except the Docker-bound e2e suite.
+      - name: Run unit tests
+        run: pnpm test

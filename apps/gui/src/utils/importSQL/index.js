@@ -1,5 +1,6 @@
 import { DB } from "../../data/constants";
-import { arrangeTables } from "../arrangeTables";
+// `arrangeTables` MOVED to the core with the DBML importer that also calls it.
+import { arrangeTables } from "@drawdb-mcp/diagram-core";
 import { fromMariaDB } from "./mariadb";
 import { fromMSSQL } from "./mssql";
 import { fromMySQL } from "./mysql";

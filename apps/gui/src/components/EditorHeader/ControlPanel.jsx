@@ -26,13 +26,15 @@ import {
 } from "@douyinfe/semi-ui";
 import { toPng, toJpeg, toSvg } from "html-to-image";
 import {
+  exportSQL,
   jsonToMySQL,
   jsonToPostgreSQL,
   jsonToSQLite,
   jsonToMariaDB,
   jsonToSQLServer,
   jsonToOracleSQL,
-} from "../../utils/exportSQL/generic";
+  toDBML,
+} from "@drawdb-mcp/diagram-core";
 import {
   ObjectType,
   Action,
@@ -66,6 +68,7 @@ import {
   useTasks,
 } from "../../hooks";
 import { enterFullscreen, exitFullscreen } from "../../utils/fullscreen";
+import { submitDerivedCollection, submitDocument } from "../../sync/ops";
 import { resolveMcpUrl } from "../../remote-control/ws";
 
 // Build-time constant (env-derived only); null when the MCP URL is unknown.
@@ -76,16 +79,14 @@ import LayoutDropdown from "./LayoutDropdown";
 import Sidesheet from "./SideSheet/Sidesheet";
 import Modal from "./Modal/Modal";
 import { useTranslation } from "react-i18next";
-import { exportSQL } from "../../utils/exportSQL";
 import { databases } from "../../data/databases";
 import { jsonToMermaid } from "../../utils/exportAs/mermaid";
 import { isRtl } from "../../i18n/utils/rtl";
 import { jsonToDocumentation } from "../../utils/exportAs/documentation";
 import { IdContext } from "../../context/IdContext";
 import { socials } from "../../data/socials";
-import { toDBML } from "../../utils/exportAs/dbml";
 import { exportSavedData } from "../../utils/exportSavedData";
-import { ensureEnumIds, ensureTypeIds } from "../../utils/ensureIds";
+import { ensureEnumIds, ensureTypeIds } from "@drawdb-mcp/diagram-core";
 import { nanoid } from "nanoid";
 import { getTableHeight } from "../../utils/utils";
 import { deleteFromCache, STORAGE_KEY } from "../../utils/cache";
@@ -229,6 +230,17 @@ export default function ControlPanel({
             });
             return temp;
           });
+          // Splice-restore has no op; ship the resulting ARRAY. DERIVED from
+          // the submit layer's chain rather than from the render snapshot, so
+          // it composes with any SET that already ran this tick. (The
+          // `updateTable` below carries the fields half on its own.)
+          submitDerivedCollection("relationships", (prev) => {
+            const temp = [...prev];
+            a.data.relationship.forEach((r) => {
+              temp.splice(r.id, 0, r);
+            });
+            return temp;
+          });
           const updatedFields = table.fields.slice();
           updatedFields.splice(a.data.index, 0, a.data.field);
           updateTable(a.tid, { fields: updatedFields });
@@ -280,16 +292,16 @@ export default function ControlPanel({
             fields: types[a.tid].fields.map((e, i) => (i === a.fid ? { ...e, ...a.undo } : e)),
           });
         } else if (a.component === "field_delete") {
-          setTypes((prev) =>
-            prev.map((t, i) => {
-              if (i === a.tid) {
-                const temp = t.fields.slice();
-                temp.splice(a.fid, 0, a.data);
-                return { ...t, fields: temp };
-              }
-              return t;
-            }),
-          );
+          const restoreTypeField = (t, i) => {
+            if (i !== a.tid) return t;
+            const temp = t.fields.slice();
+            temp.splice(a.fid, 0, a.data);
+            return { ...t, fields: temp };
+          };
+          setTypes((prev) => prev.map(restoreTypeField));
+          // Index-addressed splice-restore has no op; ship the resulting
+          // ARRAY, derived from the submit layer's chain.
+          submitDerivedCollection("types", (prev) => prev.map(restoreTypeField));
         } else if (a.component === "self") {
           updateType(a.tid, a.undo);
           if (a.updatedFields) {
@@ -764,12 +776,27 @@ export default function ControlPanel({
           });
           setUndoStack([]);
           setRedoStack([]);
+          // `ensureTypeIds`/`ensureEnumIds` MINT ids, so they run once and the
+          // same arrays feed both the setter and the DOC op below.
+          let nextTypes = types;
+          let nextEnums = enums;
           if (databases[dbType].hasTypes) {
-            setTypes(ensureTypeIds(diagram.types));
+            nextTypes = ensureTypeIds(diagram.types);
+            setTypes(nextTypes);
           }
           if (databases[dbType].hasEnums) {
-            setEnums(ensureEnumIds(diagram.enums));
+            nextEnums = ensureEnumIds(diagram.enums);
+            setEnums(nextEnums);
           }
+          submitDocument({
+            database: dbType,
+            tables: diagram.tables,
+            relationships: diagram.references,
+            areas: diagram.areas,
+            notes: diagram.notes,
+            enums: nextEnums,
+            types: nextTypes,
+          });
           window.name = `d ${diagram.id}`;
         } else {
           window.name = "";
@@ -881,6 +908,7 @@ export default function ControlPanel({
               setUndoStack([]);
               setRedoStack([]);
               setGistId("");
+              submitDocument({ database });
             })
             .catch(() => Toast.error(t("oops_smth_went_wrong")));
         },
@@ -1164,12 +1192,17 @@ export default function ControlPanel({
             name: "DBML",
             function: () => {
               openExportModal(MODAL.CODE);
-              const result = toDBML({
-                tables,
-                relationships,
-                enums,
-                database,
-              });
+              // `i18n.t` keeps the exporter's legacy translated-cardinality
+              // fallback working now that it lives in the framework-free core.
+              const result = toDBML(
+                {
+                  tables,
+                  relationships,
+                  enums,
+                  database,
+                },
+                { translate: (key) => i18n.t(key) },
+              );
               setExportData((prev) => ({
                 ...prev,
                 data: result,
@@ -1264,6 +1297,8 @@ export default function ControlPanel({
           setTypes([]);
           setUndoStack([]);
           setRedoStack([]);
+          // Clear keeps the current database and empties every collection.
+          submitDocument({ database });
 
           if (!diagramId) {
             Toast.error(t("oops_smth_went_wrong"));
@@ -2012,10 +2047,7 @@ export default function ControlPanel({
                 </Tooltip>
               )}
               {aiAssistantConnected !== null && mcpUrl && (
-                <Tooltip
-                  content="MCP endpoint URL - click to copy"
-                  position="bottom"
-                >
+                <Tooltip content="MCP endpoint URL - click to copy" position="bottom">
                   <Tag
                     size="small"
                     className="cursor-pointer"

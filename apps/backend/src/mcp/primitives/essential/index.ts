@@ -1,6 +1,7 @@
 import { DynamicModule, Module } from "@nestjs/common";
 import { McpModule } from "@rekog/mcp-nest";
 import { DrawDBModule } from "@/drawdb";
+import { DiagramStateModule } from "@/diagram-state";
 import { AddTableTool } from "./tools/add-table.tool";
 import { UpdateTableTool } from "./tools/update-table.tool";
 import { DeleteTableTool } from "./tools/delete-table.tool";
@@ -64,16 +65,21 @@ const MCP_PRIMITIVES = [
 ];
 
 /**
- * MCP Primitives for DrawDB
+ * MCP Primitives for DrawDB.
+ *
+ * Every tool injects `DiagramStateService` (the authoritative diagram) and,
+ * where it writes, `DrawDBClientService` (the one-way push onto a connected
+ * GUI). `DiagramStateModule` is a static module, so this import resolves the
+ * same singleton `AppModule` boots and restores.
  */
 @Module({})
 export class McpPrimitivesDrawDBModule {
   static forRoot(serverName: string): DynamicModule {
     return {
       module: McpPrimitivesDrawDBModule,
-      imports: [DrawDBModule, McpModule.forFeature(MCP_PRIMITIVES, serverName)],
+      imports: [DrawDBModule, DiagramStateModule, McpModule.forFeature(MCP_PRIMITIVES, serverName)],
       providers: [...MCP_PRIMITIVES],
-      exports: [DrawDBModule, ...MCP_PRIMITIVES],
+      exports: [DrawDBModule, DiagramStateModule, ...MCP_PRIMITIVES],
     };
   }
 }

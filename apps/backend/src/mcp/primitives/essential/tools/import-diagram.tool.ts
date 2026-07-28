@@ -3,12 +3,16 @@ import { Tool } from "@rekog/mcp-nest";
 import type { Context } from "@rekog/mcp-nest";
 import { z } from "zod";
 import { DrawDBClientService } from "@/drawdb";
+import { DiagramStateService } from "@/diagram-state";
 
 @Injectable()
 export class ImportDiagramTool {
   private readonly logger = new Logger(ImportDiagramTool.name);
 
-  constructor(private readonly drawdbClient: DrawDBClientService) {}
+  constructor(
+    private readonly diagramState: DiagramStateService,
+    private readonly drawdbClient: DrawDBClientService,
+  ) {}
 
   @Tool({
     name: "import_diagram",
@@ -25,12 +29,6 @@ export class ImportDiagramTool {
   })
   async importDiagram(input: any, context: Context) {
     try {
-      if (!this.drawdbClient.isConnected()) {
-        throw new Error(
-          "DrawDB client is not connected. Make sure the DrawDB frontend is running with remote control enabled.",
-        );
-      }
-
       await context.reportProgress({ progress: 10, total: 100 });
 
       // Parse and validate JSON
@@ -49,8 +47,22 @@ export class ImportDiagramTool {
 
       await context.reportProgress({ progress: 30, total: 100 });
 
-      // Import the diagram
-      await this.drawdbClient.importDiagram(diagram, input.clearCurrent ?? true);
+      const clearCurrent = input.clearCurrent ?? true;
+      await this.diagramState.apply({ type: "importDiagram", diagram, clearCurrent });
+
+      // Push the RESULTING state, not the caller's payload, and always with
+      // `clearCurrent: true`. Two reasons:
+      //   - the import op MINTS ids (`ensureEnumIds` / `ensureTypeIds` back-fill
+      //     nanoids onto enums/types that arrive without one), so replaying the
+      //     input would have the GUI mint DIFFERENT ids for the same entities;
+      //   - a MERGE import (`clearCurrent: false`) merges into the BACKEND's
+      //     state, which is not necessarily what the GUI is holding. Shipping
+      //     the merged result as a replacement is the only push that lands the
+      //     GUI on the same document.
+      await this.drawdbClient.push("importDiagram", {
+        diagram: this.diagramState.getState(),
+        clearCurrent: true,
+      });
 
       await context.reportProgress({ progress: 100, total: 100 });
 

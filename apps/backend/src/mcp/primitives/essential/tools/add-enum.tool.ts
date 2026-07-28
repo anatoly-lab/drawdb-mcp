@@ -3,12 +3,16 @@ import { Tool } from "@rekog/mcp-nest";
 import type { Context } from "@rekog/mcp-nest";
 import { z } from "zod";
 import { DrawDBClientService } from "@/drawdb";
+import { DiagramStateService } from "@/diagram-state";
 
 @Injectable()
 export class AddEnumTool {
   private readonly logger = new Logger(AddEnumTool.name);
 
-  constructor(private readonly drawdbClient: DrawDBClientService) {}
+  constructor(
+    private readonly diagramState: DiagramStateService,
+    private readonly drawdbClient: DrawDBClientService,
+  ) {}
 
   @Tool({
     name: "add_enum",
@@ -23,16 +27,11 @@ export class AddEnumTool {
   })
   async addEnum(input: any, context: Context) {
     try {
-      if (!this.drawdbClient.isConnected()) {
-        throw new Error(
-          "DrawDB client is not connected. Make sure the DrawDB frontend is running with remote control enabled.",
-        );
-      }
-
       await context.reportProgress({ progress: 10, total: 100 });
 
-      // Step 1: Create default enum (frontend generates a nanoid string ID)
-      const createdEnum = await this.drawdbClient.sendCommand("addEnum", {
+      // Step 1: Create default enum (the core mints a nanoid string ID).
+      const createdEnum = await this.diagramState.apply({
+        type: "addEnum",
         data: null,
         addToHistory: true,
       });
@@ -45,10 +44,12 @@ export class AddEnumTool {
         values: input.values || [],
       };
 
-      await this.drawdbClient.sendCommand("updateEnum", {
-        id: createdEnum.id,
-        updates,
-      });
+      await this.diagramState.apply({ type: "updateEnum", id: createdEnum.id, updates });
+
+      // ONE push of the finished enum.
+      const finalEnum =
+        this.diagramState.getState().enums.find((e: any) => e.id === createdEnum.id) ?? createdEnum;
+      await this.drawdbClient.push("addEnum", { data: finalEnum, addToHistory: true });
 
       await context.reportProgress({ progress: 100, total: 100 });
 

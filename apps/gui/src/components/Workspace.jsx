@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import ControlPanel from "./EditorHeader/ControlPanel";
 import Canvas from "./EditorCanvas/Canvas";
 import { CanvasContextProvider } from "../context/CanvasContextProvider";
@@ -20,13 +20,16 @@ import {
   useEnums,
 } from "../hooks";
 import RemoteControl from "../remote-control/RemoteControl";
+import { markDocumentReady } from "../sync/documentReady";
+import { submitDocument } from "../sync/ops";
+import { submitOp } from "../sync/opQueue";
 import FloatingControls from "./FloatingControls";
 import { Button, Modal, Tag } from "@douyinfe/semi-ui";
 import { IconAlertTriangle } from "@douyinfe/semi-icons";
 import { useTranslation } from "react-i18next";
 import { databases } from "../data/databases";
 import { isRtl } from "../i18n/utils/rtl";
-import { ensureEnumIds, ensureTypeIds } from "../utils/ensureIds";
+import { ensureEnumIds, ensureTypeIds } from "@drawdb-mcp/diagram-core";
 import { useSearchParams } from "react-router-dom";
 import { get, SHARE_FILENAME } from "../api/gists";
 
@@ -44,6 +47,8 @@ export default function WorkSpace() {
   const [showSelectDbModal, setShowSelectDbModal] = useState(false);
   const [showRestoreModal, setShowRestoreModal] = useState(false);
   const [selectedDb, setSelectedDb] = useState("");
+  // Set once the initial `load()` has settled; see the effect that consumes it.
+  const [documentLoaded, setDocumentLoaded] = useState(false);
   const { layout, setLayout } = useLayout();
   const { settings } = useSettings();
   const { types, setTypes } = useTypes();
@@ -58,6 +63,17 @@ export default function WorkSpace() {
   const { undoStack, redoStack, setUndoStack, setRedoStack } = useUndoRedo();
   const { t, i18n } = useTranslation();
   let [searchParams, setSearchParams] = useSearchParams();
+
+  // Mirror of the two collections `load` does NOT always write: a diagram
+  // whose database has no enums/types leaves those slices untouched, and the
+  // DOC ops below have to report the RESULTING document, all seven keys. A ref
+  // rather than a dependency because `load` is the identity behind the mount
+  // effect - adding `enums`/`types` to its deps would re-run the load on every
+  // enum edit.
+  const untouchedRef = useRef({ enums, types });
+  useEffect(() => {
+    untouchedRef.current = { enums, types };
+  });
 
   // Enable remote control if VITE_REMOTE_CONTROL_ENABLED is set
   const remoteControlEnabled = import.meta.env.VITE_REMOTE_CONTROL_ENABLED === "true";
@@ -186,12 +202,28 @@ export default function WorkSpace() {
             setAreas(d.areas);
             setTasks(d.todos ?? []);
             setTransform({ pan: d.pan, zoom: d.zoom });
+            // `ensureTypeIds`/`ensureEnumIds` MINT ids, so they run once and
+            // the same arrays feed both the setter and the DOC op - calling
+            // them twice would hand the backend different ids.
+            let nextTypes = untouchedRef.current.types;
+            let nextEnums = untouchedRef.current.enums;
             if (databases[dbType].hasTypes) {
-              setTypes(ensureTypeIds(d.types));
+              nextTypes = ensureTypeIds(d.types);
+              setTypes(nextTypes);
             }
             if (databases[dbType].hasEnums) {
-              setEnums(ensureEnumIds(d.enums));
+              nextEnums = ensureEnumIds(d.enums);
+              setEnums(nextEnums);
             }
+            submitDocument({
+              database: dbType,
+              tables: d.tables,
+              relationships: d.references,
+              areas: d.areas,
+              notes: d.notes,
+              enums: nextEnums,
+              types: nextTypes,
+            });
             window.name = `d ${d.id}`;
           } else {
             window.name = "";
@@ -225,12 +257,25 @@ export default function WorkSpace() {
             });
             setUndoStack([]);
             setRedoStack([]);
+            let nextTypes = untouchedRef.current.types;
+            let nextEnums = untouchedRef.current.enums;
             if (databases[dbType].hasTypes) {
-              setTypes(ensureTypeIds(diagram.types));
+              nextTypes = ensureTypeIds(diagram.types);
+              setTypes(nextTypes);
             }
             if (databases[dbType].hasEnums) {
-              setEnums(ensureEnumIds(diagram.enums));
+              nextEnums = ensureEnumIds(diagram.enums);
+              setEnums(nextEnums);
             }
+            submitDocument({
+              database: dbType,
+              tables: diagram.tables,
+              relationships: diagram.references,
+              areas: diagram.areas,
+              notes: diagram.notes,
+              enums: nextEnums,
+              types: nextTypes,
+            });
             window.name = `d ${diagram.id}`;
           } else {
             window.name = "";
@@ -261,12 +306,25 @@ export default function WorkSpace() {
             });
             setUndoStack([]);
             setRedoStack([]);
+            let nextTypes = untouchedRef.current.types;
+            let nextEnums = untouchedRef.current.enums;
             if (databases[dbType].hasTypes) {
-              setTypes(ensureTypeIds(diagram.types));
+              nextTypes = ensureTypeIds(diagram.types);
+              setTypes(nextTypes);
             }
             if (databases[dbType].hasEnums) {
-              setEnums(ensureEnumIds(diagram.enums));
+              nextEnums = ensureEnumIds(diagram.enums);
+              setEnums(nextEnums);
             }
+            submitDocument({
+              database: dbType,
+              tables: diagram.tables,
+              relationships: diagram.relationships,
+              areas: diagram.subjectAreas,
+              notes: diagram.notes,
+              enums: nextEnums,
+              types: nextTypes,
+            });
           } else {
             if (selectedDb === "") setShowSelectDbModal(true);
           }
@@ -295,12 +353,25 @@ export default function WorkSpace() {
           setNotes(parsedDiagram.notes);
           setAreas(parsedDiagram.subjectAreas);
           setTransform(parsedDiagram.transform);
+          let nextTypes = untouchedRef.current.types;
+          let nextEnums = untouchedRef.current.enums;
           if (databases[parsedDiagram.database].hasTypes) {
-            setTypes(ensureTypeIds(parsedDiagram.types));
+            nextTypes = ensureTypeIds(parsedDiagram.types);
+            setTypes(nextTypes);
           }
           if (databases[parsedDiagram.database].hasEnums) {
-            setEnums(ensureEnumIds(parsedDiagram.enums));
+            nextEnums = ensureEnumIds(parsedDiagram.enums);
+            setEnums(nextEnums);
           }
+          submitDocument({
+            database: parsedDiagram.database,
+            tables: parsedDiagram.tables,
+            relationships: parsedDiagram.relationships,
+            areas: parsedDiagram.subjectAreas,
+            notes: parsedDiagram.notes,
+            enums: nextEnums,
+            types: nextTypes,
+          });
         })
         .catch((e) => {
           console.log(e);
@@ -406,8 +477,21 @@ export default function WorkSpace() {
   useEffect(() => {
     document.title = "Editor | drawDB";
 
-    load();
+    // `.finally` (not `.then`) so a load that fails still unblocks the
+    // handshake rather than wedging it forever. The flag is a STATE update on
+    // purpose: it is enqueued after every setter `load()` just queued, so the
+    // commit that carries it also carries the loaded document.
+    load().finally(() => setDocumentLoaded(true));
   }, [load]);
+
+  // Release the remote-control handshake — but only once the loaded document
+  // has COMMITTED, which is what running in an effect (rather than in the
+  // promise callback above) buys. Offering too early would hand the backend an
+  // empty document to adopt; the exact ordering guarantee is documented in
+  // sync/documentReady.js.
+  useEffect(() => {
+    if (documentLoaded) markDocumentReady();
+  }, [documentLoaded]);
 
   return (
     <div className="h-full flex flex-col overflow-hidden theme">
@@ -478,6 +562,7 @@ export default function WorkSpace() {
         onOk={() => {
           if (selectedDb === "") return;
           setDatabase(selectedDb);
+          submitOp({ type: "setDatabase", database: selectedDb });
           setShowSelectDbModal(false);
         }}
         okButtonProps={{ disabled: selectedDb === "" }}

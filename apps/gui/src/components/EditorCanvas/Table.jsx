@@ -5,6 +5,7 @@ import {
   tableFieldHeight,
   tableHeaderHeight,
   tableColorStripHeight,
+  typeColorClass,
 } from "../../data/constants";
 import {
   IconEdit,
@@ -257,7 +258,11 @@ export default function Table({
                       style={{ direction: "ltr" }}
                     >
                       <p className="me-4 font-bold">{e.name}</p>
-                      <p className={"ms-4 font-mono " + dbToTypes[database][e.type].color}>
+                      <p
+                        className={
+                          "ms-4 font-mono " + typeColorClass(dbToTypes[database][e.type].color)
+                        }
+                      >
                         {e.type +
                           ((dbToTypes[database][e.type].isSized ||
                             dbToTypes[database][e.type].hasPrecision) &&
@@ -419,7 +424,9 @@ export default function Table({
             <div className="flex gap-1 items-center">
               {fieldData.primary && <IconKeyStroked />}
               {!fieldData.notNull && <span className="font-mono">?</span>}
-              <span className={"font-mono " + dbToTypes[database][fieldData.type].color}>
+              <span
+                className={"font-mono " + typeColorClass(dbToTypes[database][fieldData.type].color)}
+              >
                 {fieldData.type +
                   ((dbToTypes[database][fieldData.type].isSized ||
                     dbToTypes[database][fieldData.type].hasPrecision) &&

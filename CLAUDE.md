@@ -8,11 +8,14 @@ DrawDB is a database entity relationship diagram editor with AI integration via 
 
 - **apps/gui**: React-based frontend (original DrawDB UI)
 - **apps/backend**: NestJS MCP server that enables AI assistants to create/modify diagrams programmatically
-- **packages/remote-control-contract**: shared ORPC contract (`@drawdb-mcp/remote-control-contract`) defining the remote-control wire protocol both apps depend on
+- **packages/diagram-core**: framework-free domain layer (`@drawdb-mcp/diagram-core`) — entity zod schemas, the `DiagramState` shape, the pure `applyOp(state, op)` reducer, the datatype tables (`dbToTypes`) and the SQL/DBML codecs
+- **packages/remote-control-contract**: shared ORPC contract (`@drawdb-mcp/remote-control-contract`) defining the remote-control wire protocol; it re-exports the entity schemas from diagram-core
 
-The backend runs an ORPC WebSocket server (the `@orpc-ws/*` library family) at `/remote-control` that the frontend connects to for real-time diagram manipulation. AI assistants like Claude can control the diagram editor through MCP tools over HTTP.
+**The backend owns the diagram.** `DiagramStateService` (`apps/backend/src/diagram-state/`) holds the authoritative `DiagramState`; MCP tools apply their ops to it and then _push_ the committed result to a connected GUI, and the GUI submits its own local edits back as ops. **Every tool therefore works with no browser attached** — the GUI is a synced view, not the store. The transport both ways is an ORPC WebSocket server (the `@orpc-ws/*` library family) at `/remote-control`.
 
-**Tests:** There are **no unit tests** in `apps/gui` or `apps/backend` — don't look for `npm test` inside the apps. There **is** an end-to-end suite (added in v1.3.0) at `tests/e2e/` (Jest, package `@drawdb-mcp/e2e`) with 9 specs that drive the MCP tools against a fully-running Docker stack: `tables`, `fields`, `relationships`, `areas`, `notes`, `enums`, `types`, `diagram`, `export-import`.
+**Tests:** `pnpm test` at the root runs every workspace unit suite (any workspace with a `test` script is picked up automatically) — today `packages/diagram-core` (vitest: the `applyOp` reducer, the SQL/DBML codecs and the `add*` guards' code/details contract), `apps/backend` (vitest, `apps/backend/test/`: the single-writer queue, store atomicity, session handshake and deps wiring of `DiagramStateService`, plus the remote-control server router and its error mapping) and `apps/gui` (vitest, `apps/gui/test/`: the framework-free half of `src/sync/` — op queue, echo suppression, the committed-collection chain and the handshake decision; there is deliberately no component/DOM suite, so the default `node` environment is enough). `.github/workflows/ci.yml` runs build + lint + type-check + those unit tests on every push/PR. There **is** an end-to-end suite (added in v1.3.0) at `tests/e2e/` (Jest, package `@drawdb-mcp/e2e`) with 10 specs that drive the MCP tools against a fully-running Docker stack: `tables`, `fields`, `relationships`, `areas`, `notes`, `enums`, `types`, `diagram`, `export-import`, `sync`.
+
+`sync.e2e-spec.ts` is the one that asserts the phase-3 architecture end to end: a UI edit reaching the backend, a tool succeeding with the GUI navigated away, and the returning GUI adopting the backend's state. It drives the page the **browser keeper** is already holding (`tests/e2e/helpers/keeper.ts`, over CDP) — never open a second GUI page in a spec, it kicks the keeper with close code 4005 and every spec after it runs blind.
 
 Run it against a locally-built image:
 
@@ -104,6 +107,7 @@ This is a **pnpm workspaces + Turborepo** monorepo (converted from standalone ap
 - `pnpm-workspace.yaml` - Defines `apps/*`, `packages/*`, and `tests/e2e` workspaces
 - `turbo.json` - Turborepo pipeline configuration
 - `apps/*/package.json` - Individual app dependencies and versions
+- `packages/diagram-core/` - Domain package (tshy dual ESM/CJS build, vitest). Owns the entity schemas, `applyOp`, the datatype tables and the SQL/DBML codecs. **All three of the GUI, the backend and the contract package** depend on it via `workspace:*` — the backend most of all, since `DiagramStateService` and the read/export tools are little more than wiring around it
 - `packages/remote-control-contract/` - Shared ORPC contract package (tshy dual ESM/CJS build); both apps depend on it via `workspace:*`
 
 **Build pipeline:**
@@ -111,6 +115,8 @@ This is a **pnpm workspaces + Turborepo** monorepo (converted from standalone ap
 - Turborepo handles parallel builds, caching, and task orchestration
 - `turbo run build` builds the contract package and both apps in dependency order
 - Each app has independent dev servers but can run in parallel with `pnpm dev`
+- `test` / `test:ci` declare `dependsOn: ["^build"]` (same as `type-check`): the backend's tests import `@drawdb-mcp/diagram-core` by package name, which resolves to its built `dist/`. diagram-core's own tests import `../src` and need nothing; the e2e suite has no workspace deps at all
+- `turbo.json` is strict JSON — no comments. Put rationale here instead
 
 ### Frontend (apps/gui)
 
@@ -132,10 +138,11 @@ React Context API with multiple specialized contexts under `src/context/`. The m
 - `src/components/` - React components (Canvas, SidePanel, Header, etc.)
 - `src/context/` - Context providers
 - `src/hooks/` - Custom React hooks
-- `src/remote-control/` - Remote-control integration (ORPC WebSocket client + command handlers)
+- `src/remote-control/` - Remote-control integration, server -> client half (ORPC WebSocket client + the handler hooks that apply the backend's pushes)
+- `src/sync/` - Remote-control integration, client -> server half, and the tab's whole relationship with the authoritative state: the `openDiagram` handshake (`handshake.js`), the op queue that submits every local edit (`opQueue.js`), the ADOPTION path that replaces the editor's document with the backend's, the `pullDiagram` repair, and the echo suppression that keeps server-pushed changes from bouncing back (`remoteOrigin.js`). Mostly framework-free and unit-tested; `SyncBridge.jsx` is the only React piece
 - `src/pages/` - Route pages (Editor, LandingPage, Templates)
-- `src/data/` - Data utilities and converters
-- `src/utils/` - Helper functions
+- `src/data/` - Data utilities and converters. `constants.js` and `datatypes.js` are now RE-EXPORT SHIMS over `@drawdb-mcp/diagram-core` (the GUI-only halves — Tailwind colour classes, UI enums, canvas metrics — still live in `constants.js`)
+- `src/utils/` - Helper functions. The SQL/DBML codecs MOVED to diagram-core; what remains here is GUI-bound: `importSQL/` (SQL -> diagram), `exportAs/{mermaid,documentation}.js` (both format through i18n), validation, DOM/measurement helpers, and `diagramCore.js` (the core-deps wiring)
 
 **Remote Control Integration:**
 
@@ -145,9 +152,10 @@ React Context API with multiple specialized contexts under `src/context/`. The m
   - Uses `VITE_REMOTE_CONTROL_WS` env var if set (direct dev sets `ws://localhost:3000/remote-control` in `apps/gui/.env`, since the Vite dev server on `:5173` doesn't proxy the WebSocket)
   - Otherwise auto-detects from `window.location` — `ws://` (or `wss://` over HTTPS), same host, path `/remote-control`. Works wherever GUI and backend share a host, e.g. Docker behind nginx (`localhost:8080`)
 - **Single Active Connection**: library default in authless mode. Only one GUI can control the diagram at a time; a new GUI connection kicks the previous one with close code **4005**, which moves the old client into the terminal `kicked` state (no further reconnects) and shows "AI Assistant disconnected - connection taken over by another tab/window"
-- Commands are server→client ORPC procedures. `RemoteControlHandlers.jsx` composes nine per-entity handler hooks (`src/remote-control/handlers/use*Handlers.js`), each registering procedure implementations via `useServerHandler` (from `createServerHandlerHook`) that call the entity contexts (`DiagramContext`, `AreasContext`, `NotesContext`, etc.)
+- Commands are server→client ORPC procedures. `RemoteControlHandlers.jsx` composes nine per-entity handler hooks (`src/remote-control/handlers/use*Handlers.js`), each registering procedure implementations via `useServerHandler` (from `createServerHandlerHook`) that call the entity contexts (`DiagramContext`, `AreasContext`, `NotesContext`, etc.). These now apply **pushes of already-committed backend state**, not requests — the `add*` pushes carry the finished entity (`data: <entity>`), so there is no create-then-update round trip any more
+- The client→server half lives in `src/sync/`: `openDiagram` on connect, `submitOp` per local edit, `pullDiagram` to repair. See "Remote-Control Call Flow" below
 - Reconnection: library-managed (partysocket) exponential backoff from ~1s up to 30s, retries forever — there is no max-attempt cap. The only terminal state is `kicked`
-- Command timeout: 30 seconds per call, enforced by an `AbortController` in the backend's `DrawDBClientService`
+- Push timeout: 30 seconds per call, enforced by an `AbortController` in the backend's `DrawDBClientService`. A push that times out or fails is logged and **swallowed** — the state is already committed
 - Heartbeat: library-provided (server-driven, ~25s interval) — the GUI no longer sends its own pings
 
 ### Backend (apps/backend)
@@ -166,9 +174,16 @@ React Context API with multiple specialized contexts under `src/context/`. The m
   - `bin/drawdb-mcp.js` - CLI wrapper (requires `dist/main-http`)
 - **Core Modules:**
   - `src/app.module.ts` - Static root module (no more `forHttp()`/`forStdio()` factories). Registers `McpModule` (Streamable HTTP at `/`) and `OrpcWsModule.forRoot({ mode: "authless", ... , connection: { path: "/remote-control" } })`
-  - `src/drawdb/` - DrawDB integration module
-    - `drawdb-client.service.ts` - Facade over the typed ORPC server→client caller (`conn.client` for the single authless connection); exposes `isConnected()`, `sendCommand()`, and typed per-command wrappers
+  - `src/drawdb/` - DrawDB integration module — the **one-way push** onto a connected GUI
+    - `drawdb-client.service.ts` - Facade over the typed ORPC server→client caller (`conn.client` for the single authless connection). Surface is `isConnected()` (logging/skip only) and `push<K>(command, params)`, typed off `clientContract`. `push` **never throws**: no GUI is a debug log, a failed call is a warning. `sendCommand` is private; the 22 typed per-command wrappers were deleted with the request path
     - `drawdb.types.ts` - Thin re-export shim over `@drawdb-mcp/remote-control-contract` types
+  - `src/diagram-state/` - Backend-owned diagram state — the **source of truth**. Written by the MCP tools and by the GUI's `submitOp`, read by every read/export tool
+    - `diagram-state.store.ts` - `DiagramStateStore` persistence seam (`load`/`save`, whole-snapshot semantics, single writer) + the `DIAGRAM_STATE_STORE` token. Swap point for Redis/Postgres in v2/v3
+    - `in-memory-diagram-state.store.ts` - the default store; restart loss is an accepted trade-off for now
+    - `diagram-state.service.ts` - `apply(op)` / `applyWithMeta(op)` / `getState()` / `replaceState(state)` / `openSession(candidate)` over `@drawdb-mcp/diagram-core`. All writes are serialised through one promise-chain queue (arrival order, no interleaving) and committed only **after** `store.save()` resolves, so state and store can never diverge. Reads are synchronous and bypass the queue on purpose. A monotonic `generation` counts committed writes; `sessionActive` decides adopt-vs-pull in `openSession`. Core deps: nanoid ids, origin pan (headless), `withTypeDefaults` for field size back-fill
+  - `src/remote-control/` - the GUI→backend half of the socket
+    - `server-router.ts` - thin ORPC glue implementing `serverContract` (`submitOp` / `openDiagram` / `pullDiagram`) over `DiagramStateService`, plus `toOrpcError` (a `DiagramCoreError` becomes `BAD_REQUEST` or `NOT_FOUND`; anything else is rethrown unchanged)
+    - `error-logging.ts` - one `onError` interceptor for every server-hosted procedure. Must be registered as `interceptors`, not `rootInterceptors`
 - **MCP Primitives:**
   - `src/mcp/primitives/essential/tools/*.tool.ts` - Individual MCP tools. To see the full set, list this directory — it's authoritative
   - `src/mcp/primitives/essential/index.ts` - Module exports with `McpPrimitivesDrawDBModule.forRoot()` and the `MCP_PRIMITIVES` registration array
@@ -178,21 +193,37 @@ React Context API with multiple specialized contexts under `src/context/`. The m
 - **HTTP only**: NestJS HTTP server. MCP endpoint (Streamable HTTP) at root `/`, frontend ORPC WebSocket at `/remote-control`. Default `http://127.0.0.1:3000`. Logger writes to stdout.
 - STDIO mode was **removed** (it never had a WebSocket attached, so every tool call failed). There is no `main-stdio.ts` and no `*:stdio` scripts.
 
-**Remote-Control Call Flow:**
+**Remote-Control Call Flow (both directions):**
 
-1. Frontend connects to `ws://localhost:3000/remote-control`; `OrpcWsModule` (authless mode) accepts the upgrade
-2. The GUI hosts the `clientContract` procedures; the backend holds a typed server→client caller for the single authless connection (`SINGLE_AUTHLESS_KEY`)
-3. MCP tools call `DrawDBClientService` — either a typed wrapper (`addTable(...)`) or `sendCommand(command, params)` for dynamic dispatch by wire-command name
-4. The service invokes the ORPC procedure with a per-call `AbortController` timeout (30s, "Command X timed out after 30000ms")
-5. The matching GUI handler hook executes the command against the entity contexts
-6. Success = promise resolution with the result data; failure = thrown ORPC error (there is no `{success, error}` envelope anymore)
+The socket carries two contracts in opposite directions and they are not symmetric. `clientContract` (server→client) is now a **push**: the backend telling a GUI what already happened. `serverContract` (client→server) is a **request**: the GUI asking the backend to apply something, or for the truth.
+
+_An AI assistant writes (backend → GUI):_
+
+1. The MCP tool applies its op(s) to `DiagramStateService` and **awaits the commit**. That is the write; it succeeded or it threw
+2. The tool then calls `DrawDBClientService.push(command, materializedParams)` with the committed result. `add*` pushes carry the finished entity, so one push replaces the old create-then-update pair
+3. No GUI connected → debug log, tool still succeeds. Push rejected/timed out → warning, tool still succeeds. **Nothing about the GUI can fail a tool call**
+4. The matching GUI handler hook (`src/remote-control/handlers/`) applies the push to the entity contexts inside `runAsRemote`, so it is not echoed back as a local edit
+
+_An AI assistant reads (no GUI involved at all):_ `get_diagram` / `get_table` are `getState()` plus a core selector; `export_sql` / `export_dbml` / `export_diagram` are `getState()` plus a core codec or `JSON.stringify`.
+
+_A user edits in the GUI (GUI → backend):_
+
+1. On connect, `SyncBridge` waits for the editor's own load to commit, then calls `openDiagram({ state })` — an OFFER plus a question
+2. The backend answers `adopted` (it had no session; the offer is now the authoritative state) or `pull` (it already has one; here it is). `planHandshake` maps those to KEEP and **ADOPT**; anything else throws
+3. On ADOPT the editor's document is replaced (`runAsRemote(writeDocument)`), **the undo/redo stacks are cleared** (their entries reference pre-adoption entities and index-addressed areas/notes), and the save state is marked dirty so IndexedDB catches up
+4. Only then is the queue's transport installed. Every subsequent local edit is submitted as an op through `src/sync/opQueue.js` (FIFO, single-flight, `update*` ops coalesced, 120ms trailing debounce / 750ms ceiling)
+5. If the backend REJECTS an op (`BAD_REQUEST` / `NOT_FOUND`), the queue clears its buffer and reports an application error; `SyncBridge` repairs by **pulling** (`pullDiagram` → adopt), coalesced to at most one repair per 2s. A failed repair is the only thing that toasts
+
+Error model: no `{ success, error }` envelope in either direction. Success is promise resolution; failure is a thrown ORPC error.
 
 ### Remote-Control Contract (packages/remote-control-contract)
 
 `@drawdb-mcp/remote-control-contract` is the single source of truth for the wire protocol:
 
 - `src/index.ts` - `clientContract`: a **flat** ORPC router of 28 server→client procedures (flatness is required by the client-hosted-router mode; the procedure key IS the wire command name). Composed by spreading per-feature fragments from `src/client/*.contract.ts`
-- `src/schemas.ts` - Zod entity schemas + inferred TS types shared by both sides
+- `src/server/index.ts` - `serverContract`: the opposite direction, procedures the **backend** hosts and the GUI calls — `submitOp` (one `Op`, answers with the committed `generation`), `openDiagram` (offer + adopt/pull verdict), `pullDiagram` (read the authoritative state). Same flat-fragment composition, in `src/server/*.contract.ts`
+- Five `clientContract` procedures are no longer invoked by anything now that the tools read the backend's own state: `getDiagram`, `getTable`, `exportSQL`, `exportDBML`, `importDBML` (`import_dbml` pushes the resulting `importDiagram` instead). The GUI still hosts them; they are kept as a compatibility surface rather than removed
+- `src/schemas.ts` - Re-exports the entity schemas + inferred TS types from `@drawdb-mcp/diagram-core`, which owns them (including `opSchema`, so both directions of the socket draw from one module). Dependency direction: contract -> diagram-core, never the reverse
 - Built with **tshy** (dual ESM/CJS) — run `pnpm build` after changing it so both apps pick up the new contract
 - Six legacy read commands were deliberately dropped (nothing ever sent them): `getTables`, `getRelationships`, `getAreas`, `getNotes`, `getEnums`, `getTypes`
 
@@ -215,36 +246,44 @@ React Context API with multiple specialized contexts under `src/context/`. The m
 
 ### MCP Tool Pattern
 
-Each tool is an injectable NestJS service with a method decorated with `@Tool()` (from `@rekog/mcp-nest`), validates input with a Zod schema, and calls `DrawDBClientService` (typed wrapper or `sendCommand()`) to execute a frontend command. See `apps/backend/src/mcp/primitives/essential/tools/add-table.tool.ts` for the canonical example.
+Each tool is an injectable NestJS service with a method decorated with `@Tool()` (from `@rekog/mcp-nest`) and a Zod input schema. It injects `DiagramStateService` and, if it writes, `DrawDBClientService`. The body is always the same shape:
+
+- **write**: `await diagramState.apply(op)` (or a short sequence of ops for the two-phase `add_table` / `add_area` / `add_note` / `add_enum` / `add_type`), then `await drawdbClient.push(wireCommand, materializedParams)`. **Never guard on `isConnected()`** — that guard is what made every tool require a browser
+- **read**: `diagramState.getState()` plus a `@drawdb-mcp/diagram-core` selector (`selectTable`)
+- **export**: `getState()` plus a core codec (`exportSQL`, `toDBML`) or `JSON.stringify`
+- **import**: parse → `apply({ type: "importDiagram", ... })` → push the **resulting** `getState()` with `clearCurrent: true` (never the caller's payload: the import mints enum/type ids the two sides must share)
+
+A `DiagramCoreError` from `apply` propagates out of the tool as-is; `@rekog/mcp-nest` surfaces its message, which is deliberately the same message the GUI handler used to throw. See `add-table.tool.ts` (two-phase add) and `import-dbml.tool.ts` (codec + import) for the canonical examples.
 
 **Tool catalog** is defined by the directory `apps/backend/src/mcp/primitives/essential/tools/` (one file per tool). The **wire-command catalog** is the `clientContract` in `packages/remote-control-contract/src/index.ts`; the frontend implementations live in `apps/gui/src/remote-control/handlers/`. Read those rather than relying on a list here — they drift.
 
 **Notes on a few non-obvious tools:**
 
-- `export-sql` requires a specific database type. The `generic` database type returns an empty string.
+- `export-sql` requires a specific database type. `generic` returns an empty string by design, and only `postgresql` actually produces DDL over MCP — see the `export_sql` gotcha below for why the other five throw.
 - `export-dbml` / `import-dbml` work with any database type.
 - `import-diagram` replaces the current diagram entirely.
 
-### Frontend Data Model
+### Diagram Data Model
 
-Source of truth lives in the GUI code. The shapes you'll most commonly touch:
+Source of truth is `packages/diagram-core` (`src/schemas.ts` for the shapes, `src/data/datatypes.ts` for the per-database type metadata); the GUI holds the same entities in its React contexts. The shapes you'll most commonly touch:
 
-- **Tables** and **Fields**: `apps/gui/src/data/` and the table-related components/contexts. Fields carry standard SQL constraint flags (`primary`, `unique`, `notNull`, `increment`, `default`, `comment`).
+- **Tables** and **Fields**: `packages/diagram-core/src/schemas.ts` plus the GUI's table components/contexts. Fields carry standard SQL constraint flags (`primary`, `unique`, `notNull`, `increment`, `default`, `comment`).
 - **Relationships**: `cardinality` is one of `one_to_one`, `one_to_many`, `many_to_one`, plus `update`/`delete` constraints.
 - **Areas / Notes**: positional with `x`, `y`, `width`, `height`. Notes use Lexical editor state for `content`.
 - **Enums / Types**: PostgreSQL-only entities.
 
 ### Adding a New MCP Tool
 
-1. If the wire command is new (not just a new tool wrapping an existing command):
-   - Add the procedure to the matching feature fragment in `packages/remote-control-contract/src/client/*.contract.ts` (or a new fragment spread into `clientContract` in `src/index.ts` — the contract must stay flat)
-   - Rebuild the contract package (`pnpm build --filter=@drawdb-mcp/remote-control-contract`, or just `pnpm build`)
-   - Implement the handler in the matching `apps/gui/src/remote-control/handlers/use*Handlers.js` hook via `useServerHandler("yourCommand", ...)`, calling the relevant entity context
-   - Optionally add a typed wrapper in `apps/backend/src/drawdb/drawdb-client.service.ts` (enum/type tools show that plain `sendCommand()` also works)
+1. If the mutation is new, it needs an **op** before it needs anything else:
+   - Add the op to `packages/diagram-core/src/ops.ts` and its reducer under `src/apply/`, with tests
+   - Add the matching push procedure to the feature fragment in `packages/remote-control-contract/src/client/*.contract.ts` (or a new fragment spread into `clientContract` in `src/index.ts` — the contract must stay flat)
+   - Rebuild the packages (`pnpm build`) so both apps pick up the new op and contract
+   - Implement the GUI handler in the matching `apps/gui/src/remote-control/handlers/use*Handlers.js` hook via `useServerHandler("yourCommand", ...)`, calling the relevant entity context
 2. Create `apps/backend/src/mcp/primitives/essential/tools/your-tool.tool.ts`
-3. Implement using the `@Tool()` decorator + Zod schema, calling `DrawDBClientService`
+3. Implement using the `@Tool()` decorator + Zod schema, following the write/read/export/import shape above — `DiagramStateService` first, `DrawDBClientService.push` second, no connection guard
 4. Export from `apps/backend/src/mcp/primitives/essential/index.ts`
 5. Add to the `MCP_PRIMITIVES` array in the same file
+6. Cover it in `tests/e2e/specs/` — the e2e suite is the real acceptance gate for anything touching the MCP layer
 
 ### Environment Variables
 
@@ -258,8 +297,8 @@ Source of truth lives in the GUI code. The shapes you'll most commonly touch:
 
 - `PORT` - HTTP server port (default: 3000)
 - `HOST` - HTTP server host (default: 127.0.0.1)
-- `MCP_SERVER_NAME` - MCP server name (default: drawdb-mcp-server-dev)
-- `MCP_SERVER_VERSION` - MCP server version (default: from package.json)
+- `MCP_SERVER_NAME` - MCP server name (default: `drawdb-mcp-server`, per `getServerName()` in `src/app.module.ts`)
+- `MCP_SERVER_VERSION` - MCP server version (default: `0.1.0` — a literal, NOT read from `package.json`; `getServerVersion()` in `src/app.module.ts`)
 - `LOG_LEVEL` - Logger level (default: info)
 
 **CLI Arguments** (HTTP mode only):
@@ -281,15 +320,18 @@ For step-through debugging: `npm run start:debug:http` in `apps/backend`, then a
 
 ### Common Gotchas
 
-- **WebSocket connection fails**: Check `VITE_REMOTE_CONTROL_ENABLED=true` and that the backend is running.
-- **MCP tools timeout**: 30s per call (`requestTimeout` in `DrawDBClientService`), enforced with an `AbortController` — "Command X timed out after 30000ms".
-- **Multiple tabs/windows**: Only one GUI can be connected at a time (authless-mode default). Opening a new tab kicks the previous one (close code 4005) into a terminal `kicked` state — it will NOT auto-reconnect — with the toast "connection taken over by another tab/window". Close the new tab and refresh the old one to reconnect.
+- **WebSocket connection fails**: Check `VITE_REMOTE_CONTROL_ENABLED=true` and that the backend is running. Note this only stops the GUI from _seeing_ AI changes — the MCP tools keep working, because the state lives in the backend.
+- **"The AI's change isn't on screen"**: the tool almost certainly succeeded. Look for `Push of <command> to the GUI failed` (warn) or `No GUI connected; skipping push` (debug) in the backend log, then reload the tab — the reconnect handshake adopts the authoritative state.
+- **MCP tool pushes time out**: 30s per push (`requestTimeout` in `DrawDBClientService`), enforced with an `AbortController`. The tool still succeeds; only the mirror is late.
+- **Undo history vanishes after a reconnect**: intended. Adoption clears the undo/redo stacks, because their entries reference entities (and, for areas/notes, array indices) of the document that was just replaced.
+- **Multiple tabs/windows**: Only one GUI can be connected at a time (authless-mode default). Opening a new tab kicks the previous one (close code 4005) into a terminal `kicked` state — it will NOT auto-reconnect — with the toast "connection taken over by another tab/window". Close the new tab and refresh the old one to reconnect. The same rule bites the e2e suite: specs must drive the keeper's page, never open their own.
 - **After updating versions**: hard refresh (Ctrl+Shift+R / Cmd+Shift+R) to clear cached frontend JS. Without it, the browser runs old code against a new backend and breaks in confusing ways.
 - **Docker nginx**: runs as non-root user `nodejs:nodejs`, requires proper permissions on mounted volumes.
 - **Build failures**: `pnpm clean && pnpm install` to reset.
 - **Turborepo cache issues**: delete `.turbo/`.
-- **Entity IDs**: Tables/fields/relationships/enums/types use `nanoid()` string IDs (enums/types since the port of upstream #710/#713; legacy diagrams get IDs back-filled on load/import via `apps/gui/src/utils/ensureIds.js`). Areas/notes still use numeric array indices (0, 1, 2...) reassigned on every change (`.map((t, i) => ({ ...t, id: i }))`); their MCP handlers still do `parseInt(params.id, 10)`. Enum/type MCP handlers look up by string ID (`e.id === params.id`) - never parseInt those. `updateType`/`deleteType` in `TypesContext` keep a dual-mode shim (numeric = index, string = id) because `TypeField.jsx` still passes indices, same as upstream. The areas/notes index model remains the most common source of "ID not found" bugs.
+- **Entity IDs**: Tables/fields/relationships/enums/types use `nanoid()` string IDs (enums/types since the port of upstream #710/#713; legacy diagrams get IDs back-filled on load/import via `ensureEnumIds`/`ensureTypeIds` from `@drawdb-mcp/diagram-core`). Areas/notes still use numeric array indices (0, 1, 2...) reassigned on every change (`.map((t, i) => ({ ...t, id: i }))`); their MCP handlers still do `parseInt(params.id, 10)`. Enum/type MCP handlers look up by string ID (`e.id === params.id`) - never parseInt those. `updateType`/`deleteType` in `TypesContext` keep a dual-mode shim (numeric = index, string = id) because `TypeField.jsx` still passes indices, same as upstream. The areas/notes index model remains the most common source of "ID not found" bugs.
 - **Error model**: commands don't return a `{success, error}` envelope — a failed command is a thrown/rejected ORPC error; request/response correlation is handled by the ORPC transport (no hand-rolled command IDs).
+- **`export_sql` throws for SQLite/MySQL/MariaDB/MSSQL/Oracle**: preserved upstream bug, not a regression. Those five generators read `diagram.references` only (SQLite reaches it via `getInlineFK`), and the remote-control diagram carries `relationships`. `postgresql` is the one dialect that falls back to `relationships` and therefore works; `generic` returns the empty string by design. Made explicit in `packages/diagram-core/src/codecs/sql/index.ts`.
 
 ## Documentation
 

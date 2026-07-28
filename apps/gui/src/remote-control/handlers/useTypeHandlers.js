@@ -1,4 +1,3 @@
-import { nanoid } from "nanoid";
 import { useTypes } from "../../hooks";
 import { useServerHandler } from "../ws";
 
@@ -11,26 +10,22 @@ export default function useTypeHandlers() {
   const { types, addType, updateType, deleteType } = useTypes();
 
   useServerHandler("addType", (params) => {
-    // Backend only ever sends `data: null`; non-null data would be misread by
-    // the context's add() as an undo/redo `{index, entity}` shape.
+    // Two modes, matching the op: `data: null` creates a default type, a
+    // non-null `data` is a MATERIALIZED append of that exact entity. The
+    // context's `data` branch takes the undo/redo `{index, type}` shape, so
+    // the append index is supplied here.
     if (params.data != null) {
-      throw new Error("addType with non-null data is not supported");
+      return addType({ index: types.length, type: params.data }, params.addToHistory ?? true);
     }
     return addType(null, params.addToHistory ?? true);
   });
 
   useServerHandler("updateType", (params) => {
     // No need to validate - updateType uses functional updates so it works
-    // even immediately after creation.
-    // Back-fill nanoid ids on incoming type fields so they match the GUI data
-    // model.
-    const updates = params.updates?.fields
-      ? {
-          ...params.updates,
-          fields: params.updates.fields.map((f) => (f.id ? f : { ...f, id: nanoid() })),
-        }
-      : params.updates;
-    updateType(params.id, updates);
+    // even immediately after creation. The nanoid back-fill for incoming type
+    // fields now lives in diagram-core's applyUpdateType, which TypesContext
+    // delegates to for string ids (i.e. every id the wire can express).
+    updateType(params.id, params.updates);
   });
 
   useServerHandler("deleteType", (params) => {

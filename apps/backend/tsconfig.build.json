@@ -1,4 +1,10 @@
 {
+  // The EMIT project (`nest build` / `nest start` default to this file).
+  // Sources only: tests and the vitest config must never reach dist/.
   "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "./src"
+  },
+  "include": ["src/**/*.ts"],
   "exclude": ["node_modules", "test", "dist", "**/*spec.ts"]
 }

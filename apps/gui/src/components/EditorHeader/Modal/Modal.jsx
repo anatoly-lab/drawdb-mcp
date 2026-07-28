@@ -20,8 +20,9 @@ import {
 } from "../../../hooks";
 import { isRtl } from "../../../i18n/utils/rtl";
 import { importSQL } from "../../../utils/importSQL";
-import { ensureEnumIds, ensureTypeIds } from "../../../utils/ensureIds";
+import { ensureEnumIds, ensureTypeIds } from "@drawdb-mcp/diagram-core";
 import { getModalTitle, getModalWidth, getOkText } from "../../../utils/modalData";
+import { submitDocument } from "../../../sync/ops";
 import CodeEditor from "../../CodeEditor";
 import ImportDiagram from "./ImportDiagram";
 import ImportSource from "./ImportSource";
@@ -53,11 +54,14 @@ export default function Modal({
 }) {
   const { t, i18n } = useTranslation();
   const { setGistId } = useContext(IdContext);
-  const { setTables, setRelationships, database, setDatabase } = useDiagram();
-  const { setNotes } = useNotes();
-  const { setAreas } = useAreas();
-  const { setTypes } = useTypes();
-  const { setEnums } = useEnums();
+  // The collection VALUES are read as well as written: the DOC ops below ship
+  // all seven keys, including the ones a given import path does not touch.
+  const { tables, relationships, setTables, setRelationships, database, setDatabase } =
+    useDiagram();
+  const { notes, setNotes } = useNotes();
+  const { areas, setAreas } = useAreas();
+  const { types, setTypes } = useTypes();
+  const { enums, setEnums } = useEnums();
   const { setTasks } = useTasks();
   const { setTransform } = useTransform();
   const { setUndoStack, setRedoStack } = useUndoRedo();
@@ -85,12 +89,27 @@ export default function Modal({
     if (importData.title) {
       setTitle(importData.title);
     }
+    // `ensureEnumIds`/`ensureTypeIds` MINT ids, so they run once and the same
+    // arrays feed both the setter and the DOC op below.
+    let nextEnums = enums;
+    let nextTypes = types;
     if (databases[database].hasEnums && importData.enums) {
-      setEnums(ensureEnumIds(importData.enums));
+      nextEnums = ensureEnumIds(importData.enums);
+      setEnums(nextEnums);
     }
     if (databases[database].hasTypes && importData.types) {
-      setTypes(ensureTypeIds(importData.types));
+      nextTypes = ensureTypeIds(importData.types);
+      setTypes(nextTypes);
     }
+    submitDocument({
+      database,
+      tables: importData.tables,
+      relationships: importData.relationships,
+      areas: importData.subjectAreas ?? [],
+      notes: importData.notes ?? [],
+      enums: nextEnums,
+      types: nextTypes,
+    });
   };
 
   const loadDiagram = async (id) => {
@@ -114,12 +133,25 @@ export default function Modal({
           });
           setUndoStack([]);
           setRedoStack([]);
+          let nextTypes = types;
+          let nextEnums = enums;
           if (databases[dbType].hasTypes) {
-            setTypes(ensureTypeIds(diagram.types));
+            nextTypes = ensureTypeIds(diagram.types);
+            setTypes(nextTypes);
           }
           if (databases[dbType].hasEnums) {
-            setEnums(ensureEnumIds(diagram.enums));
+            nextEnums = ensureEnumIds(diagram.enums);
+            setEnums(nextEnums);
           }
+          submitDocument({
+            database: dbType,
+            tables: diagram.tables,
+            relationships: diagram.references,
+            areas: diagram.areas,
+            notes: diagram.notes,
+            enums: nextEnums,
+            types: nextTypes,
+          });
           window.name = `d ${diagram.id}`;
           setSaveState(State.SAVING);
         } else {
@@ -161,15 +193,40 @@ export default function Modal({
     try {
       const diagramData = importSQL(ast, database === DB.GENERIC ? importDb : database, database);
 
+      // Both branches feed one DOC op. `ensureTypeIds`/`ensureEnumIds` MINT
+      // ids, so each runs once and its result is reused by the setter and the
+      // op - and the merge branch is computed from the render snapshots, never
+      // from inside the functional updaters.
+      let nextTypes = types;
+      let nextEnums = enums;
+      let nextTables;
+      let nextRelationships;
+      let nextNotes = notes;
+      let nextAreas = areas;
       if (importSource.overwrite) {
-        setTables(diagramData.tables);
-        setRelationships(diagramData.relationships);
-        if (databases[database].hasTypes) setTypes(ensureTypeIds(diagramData.types));
-        if (databases[database].hasEnums) setEnums(ensureEnumIds(diagramData.enums));
+        nextTables = diagramData.tables;
+        nextRelationships = diagramData.relationships;
+        setTables(nextTables);
+        setRelationships(nextRelationships);
+        if (databases[database].hasTypes) {
+          nextTypes = ensureTypeIds(diagramData.types);
+          setTypes(nextTypes);
+        }
+        if (databases[database].hasEnums) {
+          nextEnums = ensureEnumIds(diagramData.enums);
+          setEnums(nextEnums);
+        }
         setTransform((prev) => ({ ...prev, pan: { x: 0, y: 0 } }));
-        setNotes([]);
-        setAreas([]);
+        nextNotes = [];
+        nextAreas = [];
+        setNotes(nextNotes);
+        setAreas(nextAreas);
       } else {
+        nextTables = [...tables, ...diagramData.tables];
+        nextRelationships = [...relationships, ...diagramData.relationships].map((r, i) => ({
+          ...r,
+          id: i,
+        }));
         setTables((prev) => [...prev, ...diagramData.tables]);
         setRelationships((prev) =>
           [...prev, ...diagramData.relationships].map((r, i) => ({
@@ -177,11 +234,26 @@ export default function Modal({
             id: i,
           })),
         );
-        if (databases[database].hasTypes && diagramData.types.length)
-          setTypes((prev) => [...prev, ...ensureTypeIds(diagramData.types)]);
-        if (databases[database].hasEnums && diagramData.enums.length)
-          setEnums((prev) => [...prev, ...ensureEnumIds(diagramData.enums)]);
+        if (databases[database].hasTypes && diagramData.types.length) {
+          const importedTypes = ensureTypeIds(diagramData.types);
+          nextTypes = [...types, ...importedTypes];
+          setTypes((prev) => [...prev, ...importedTypes]);
+        }
+        if (databases[database].hasEnums && diagramData.enums.length) {
+          const importedEnums = ensureEnumIds(diagramData.enums);
+          nextEnums = [...enums, ...importedEnums];
+          setEnums((prev) => [...prev, ...importedEnums]);
+        }
       }
+      submitDocument({
+        database,
+        tables: nextTables,
+        relationships: nextRelationships,
+        areas: nextAreas,
+        notes: nextNotes,
+        enums: nextEnums,
+        types: nextTypes,
+      });
 
       setUndoStack([]);
       setRedoStack([]);

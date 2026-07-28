@@ -1,56 +1,65 @@
+import { applyAddField, applyUpdateField } from "@drawdb-mcp/diagram-core";
 import { useDiagram } from "../../hooks";
-import { dbToTypes } from "../../data/datatypes";
+import { mcpCoreDeps } from "../../utils/diagramCore";
 import { useServerHandler } from "../ws";
-
-/**
- * Backfill type-driven defaults on a field created/retyped through the MCP
- * layer, mirroring what the GUI does in TableField.jsx on type change.
- *
- * The GUI sets `size` from the datatype's `defaultSize` whenever a field's
- * type is chosen; MCP-created fields skip that path, leaving VARCHAR (and
- * other sized types) with `size === undefined`. That trips the GUI validator
- * (checkDefault: `field.default.length <= field.size`) and can emit invalid
- * DDL for MySQL/MariaDB.
- *
- * Only `defaultSize` is backfilled, and only when the caller did not provide a
- * usable size. If the type isn't found for the current database, the field is
- * returned untouched (no crash). Type keys are uppercase, matching the GUI.
- */
-function withTypeDefaults(field, database) {
-  if (!field || typeof field.type !== "string") return field;
-  const typeInfo = dbToTypes[database] && dbToTypes[database][field.type];
-  if (!typeInfo) return field;
-
-  const hasSize = field.size !== undefined && field.size !== null && field.size !== "";
-  if (typeInfo.defaultSize !== undefined && !hasSize) {
-    return { ...field, size: typeInfo.defaultSize };
-  }
-  return field;
-}
 
 /**
  * Server->client handlers for field commands:
  * addField / updateField / deleteField.
+ *
+ * addField/updateField delegate straight to diagram-core with `mcpCoreDeps`,
+ * which injects `withTypeDefaults` (utils/diagramCore.js) as the core's
+ * `applyFieldTypeDefaults` dependency - that is the dbToTypes-driven `size`
+ * backfill MCP-created and MCP-retyped fields need. The core's own default is
+ * the identity function, so dropping the injection would silently disable it.
+ *
+ * deleteField still goes through DiagramContext: the removal + relationship
+ * cascade is a core op (the context delegates it), but the undo entry it
+ * builds is GUI-owned.
  */
 export default function useFieldHandlers() {
   const diagram = useDiagram();
 
   useServerHandler("addField", (params) => {
-    const table = diagram.tables.find((t) => t.id === params.tableId);
-    if (!table) throw new Error(`Table ${params.tableId} not found`);
-    diagram.updateTable(params.tableId, {
-      fields: [...table.fields, withTypeDefaults(params.field, diagram.database)],
+    const op = { type: "addField", tableId: params.tableId, field: params.field };
+    // Validate against the render-time snapshot so a missing table surfaces
+    // as `Table <id> not found` to the MCP caller instead of throwing inside
+    // a state updater. (Result discarded.)
+    applyAddField({ database: diagram.database, tables: diagram.tables }, op, mcpCoreDeps);
+    // Commit through a functional updater: replacing the whole array from the
+    // closure snapshot would revert any concurrent edit to another table, and
+    // nothing serialises MCP tool calls today. The recomputation is
+    // deterministic - the field arrives fully formed (id included) from the
+    // backend, and `withTypeDefaults` is pure - so a repeated updater call
+    // (StrictMode) is idempotent.
+    diagram.setTables((prev) => {
+      const target = prev.find((t) => t.id === params.tableId);
+      // Tolerant on BOTH counts, because neither may throw from inside an
+      // updater (a throw here kills the render instead of reaching the MCP
+      // caller):
+      //   - the table may have been removed between validation and commit;
+      //   - the field id may ALREADY be present, which `applyAddField`'s
+      //     duplicate-id guard rejects. React is free to re-invoke an updater
+      //     (StrictMode does), and the second pass would see its own append,
+      //     so skipping is both the idempotent and the safe answer.
+      if (!target || target.fields.some((f) => f.id === params.field.id)) return prev;
+      return applyAddField({ database: diagram.database, tables: prev }, op, mcpCoreDeps).tables;
     });
   });
 
   useServerHandler("updateField", (params) => {
-    // When a field is retyped, mirror the GUI and backfill the new type's
-    // defaultSize unless the same update sets a size explicitly.
-    const updates =
-      params.updates && typeof params.updates.type === "string"
-        ? withTypeDefaults(params.updates, diagram.database)
-        : params.updates;
-    diagram.updateField(params.tableId, params.fieldId, updates);
+    const op = {
+      type: "updateField",
+      tableId: params.tableId,
+      fieldId: params.fieldId,
+      updates: params.updates,
+    };
+    // Functional updater for the same reason as addField; `applyUpdateField`
+    // never throws (unknown ids are a silent no-op), so no guard is needed.
+    diagram.setTables(
+      (prev) =>
+        applyUpdateField({ database: diagram.database, tables: prev }, op, mcpCoreDeps).tables,
+    );
   });
 
   useServerHandler("deleteField", (params) => {

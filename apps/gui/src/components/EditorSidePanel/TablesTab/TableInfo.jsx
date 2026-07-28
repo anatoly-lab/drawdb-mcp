@@ -9,6 +9,7 @@ import IndexDetails from "./IndexDetails";
 import { useTranslation } from "react-i18next";
 import { SortableList } from "../../SortableList/SortableList";
 import { nanoid } from "nanoid";
+import { submitOp } from "../../../sync/opQueue";
 
 export default function TableInfo({ data }) {
   const { tables, database } = useDiagram();
@@ -104,9 +105,14 @@ export default function TableInfo({ data }) {
       <SortableList
         items={data.fields}
         keyPrefix={`table-${data.id}`}
-        onChange={(newFields) =>
-          setTables((prev) => prev.map((t) => (t.id === data.id ? { ...t, fields: newFields } : t)))
-        }
+        onChange={(newFields) => {
+          setTables((prev) =>
+            prev.map((t) => (t.id === data.id ? { ...t, fields: newFields } : t)),
+          );
+          // A field REORDER within one table is exactly an `updateTable` that
+          // replaces `fields` - no need for a whole-collection SET here.
+          submitOp({ type: "updateTable", id: data.id, updates: { fields: newFields } });
+        }}
         afterChange={() => setSaveState(State.SAVING)}
         renderItem={(item, i) => (
           <TableField

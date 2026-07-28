@@ -2,13 +2,14 @@ import { Injectable, Logger } from "@nestjs/common";
 import { Tool } from "@rekog/mcp-nest";
 import type { Context } from "@rekog/mcp-nest";
 import { z } from "zod";
-import { DrawDBClientService } from "@/drawdb";
+import { asCodecDiagram, exportSQL } from "@drawdb-mcp/diagram-core";
+import { DiagramStateService } from "@/diagram-state";
 
 @Injectable()
 export class ExportSQLTool {
   private readonly logger = new Logger(ExportSQLTool.name);
 
-  constructor(private readonly drawdbClient: DrawDBClientService) {}
+  constructor(private readonly diagramState: DiagramStateService) {}
 
   @Tool({
     name: "export_sql",
@@ -18,25 +19,29 @@ export class ExportSQLTool {
   })
   async exportSQL(input: any, context: Context) {
     try {
-      if (!this.drawdbClient.isConnected()) {
-        throw new Error(
-          "DrawDB client is not connected. Make sure the DrawDB frontend is running with remote control enabled.",
-        );
-      }
-
       await context.reportProgress({ progress: 25, total: 100 });
 
-      const result = await this.drawdbClient.sendCommand("exportSQL");
+      // Rendered here, from the authoritative state, with the core's codec —
+      // the same function the GUI handler called, over the same seven-key
+      // diagram it used to send. `generic` (and any unknown dialect) yields the
+      // empty string; that is documented tool behaviour, not an error.
+      //
+      // KNOWN, PRESERVED: every generator except postgres reads `references`
+      // and this state carries `relationships`, so those dialects throw exactly
+      // as they did over the wire. Parity, not a regression — see
+      // packages/diagram-core/src/codecs/sql/index.ts.
+      const diagram = this.diagramState.getState();
+      const sql = exportSQL(asCodecDiagram(diagram));
 
       await context.reportProgress({ progress: 100, total: 100 });
 
-      this.logger.log(`Exported SQL for database: ${result.database}`);
+      this.logger.log(`Exported SQL for database: ${diagram.database}`);
 
       return {
         success: true,
-        message: `SQL exported successfully for ${result.database}`,
-        sql: result.sql,
-        database: result.database,
+        message: `SQL exported successfully for ${diagram.database}`,
+        sql,
+        database: diagram.database,
       };
     } catch (error) {
       this.logger.error("Failed to export SQL", error);

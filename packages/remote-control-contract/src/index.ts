@@ -51,5 +51,10 @@ export const clientContract = oc.router({
 });
 export type ClientContract = typeof clientContract;
 
+// The OTHER direction: `serverContract` — procedures the BACKEND hosts and the
+// GUI calls (submitOp / openDiagram / pullDiagram). Same `oc` idiom, same
+// flat-fragment composition, opposite arrow. See ./server/index.ts.
+export * from "./server/index.js";
+
 // Entity schemas + inferred TS types (replace drawdb.types.ts in chunk 2).
 export * from "./schemas.js";

@@ -8,6 +8,7 @@ interface PersistedState {
   guiUrl: string;
   mcpUrl: string;
   browserWsEndpoint: string;
+  browserCdpEndpoint?: string;
   browserServerPid: number | null;
   keeperPid: number | null;
 }
@@ -29,16 +30,43 @@ function readState(): PersistedState | null {
   }
 }
 
-async function killProcess(pid: number | null, label: string): Promise<void> {
+/**
+ * Is `pid` still the process we started, or has the OS recycled the number?
+ *
+ * `process.kill(pid, 0)` only answers "something with this pid exists", which is
+ * exactly the wrong question before a SIGKILL: our child may have exited and an
+ * unrelated process inherited the number, and we would then kill a stranger.
+ * Matching the command line closes that: both processes we track are
+ * `node .../browser-keeper.js` and the Playwright browser server, and neither
+ * name occurs by accident.
+ */
+function isStillOurs(pid: number, marker: string): boolean {
+  try {
+    const command = execFileSync("ps", ["-o", "command=", "-p", String(pid)], {
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 5_000,
+    });
+    return command.includes(marker);
+  } catch {
+    // `ps` exits non-zero when the pid is gone — which is the answer we want.
+    return false;
+  }
+}
+
+async function killProcess(pid: number | null, label: string, marker: string): Promise<void> {
   if (pid === null) return;
   try {
+    if (!isStillOurs(pid, marker)) {
+      process.stderr.write(`[e2e] ${label} (pid ${pid}) is already gone; nothing to kill\n`);
+      return;
+    }
     process.kill(pid, "SIGTERM");
     await new Promise((r) => setTimeout(r, 500));
-    try {
-      process.kill(pid, 0);
+    // Re-verify BEFORE escalating: between the SIGTERM and now the process may
+    // have exited and its pid been reused, and SIGKILL is unrecoverable.
+    if (isStillOurs(pid, marker)) {
       process.kill(pid, "SIGKILL");
-    } catch {
-      return;
     }
   } catch (err) {
     process.stderr.write(
@@ -89,8 +117,8 @@ export default async function globalTeardown(): Promise<void> {
     return;
   }
 
-  await killProcess(state.keeperPid, "browser keeper");
-  await killProcess(state.browserServerPid, "browser server");
+  await killProcess(state.keeperPid, "browser keeper", "browser-keeper.js");
+  await killProcess(state.browserServerPid, "browser server", "chrom");
   stopContainerById(state.containerId);
   deleteStateFile();
   process.stderr.write("[e2e] teardown complete\n");

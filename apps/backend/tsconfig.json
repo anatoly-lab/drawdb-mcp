@@ -12,7 +12,6 @@
     "allowSyntheticDefaultImports": true,
     "sourceMap": true,
     "outDir": "./dist",
-    "rootDir": "./src",
     "skipLibCheck": true,
     "strictNullChecks": true,
     "noImplicitAny": true,
@@ -28,5 +27,9 @@
       "@test/*": ["./test/*"]
     }
   },
-  "exclude": ["node_modules", "dist", "test", "**/*spec.ts"]
+  // The editor / `type-check` project: sources AND tests, mirroring
+  // packages/diagram-core. `rootDir` deliberately lives in tsconfig.build.json
+  // only — it would make every file outside ./src an error here (TS6059).
+  "include": ["src/**/*.ts", "test/**/*.ts", "vitest.config.ts"],
+  "exclude": ["node_modules", "dist"]
 }

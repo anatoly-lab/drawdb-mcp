@@ -2,7 +2,7 @@
   "name": "@drawdb-mcp/remote-control-contract",
   "version": "0.1.0",
   "private": true,
-  "description": "Shared ORPC contract for the DrawDB remote-control WebSocket protocol (backend server -> GUI client). Defines the flat clientContract of the 28 wire commands plus the entity zod schemas both sides agree on.",
+  "description": "Shared ORPC contract for the DrawDB remote-control WebSocket protocol, both directions: the flat clientContract of the 28 server -> GUI wire commands, and the flat serverContract the GUI calls back on (submitOp / openDiagram / pullDiagram). Also re-exports the entity zod schemas and op vocabulary from @drawdb-mcp/diagram-core, which owns them.",
   "type": "module",
   "tshy": {
     "selfLink": false,
@@ -35,7 +35,8 @@
     "clean": "rm -rf dist .turbo .tshy .tshy-build *.tsbuildinfo"
   },
   "dependencies": {
-    "@orpc/contract": "1.14.6",
+    "@drawdb-mcp/diagram-core": "workspace:*",
+    "@orpc/contract": "1.14.12",
     "zod": "4.4.3"
   },
   "devDependencies": {
