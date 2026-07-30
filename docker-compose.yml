@@ -1,10 +1,9 @@
-version: '3.8'
-
 services:
   drawdb:
     build:
       context: .
       dockerfile: Dockerfile
+    image: drawdb-mcp:local
     ports:
       - "8080:80"    # GUI and WebSocket (proxied through nginx)
       - "3000:3000"  # Direct MCP server access for Claude Desktop/LLM clients
@@ -15,4 +14,4 @@ services:
     restart: unless-stopped
     container_name: drawdb-local
     # Force rebuild on every up
-    # Run with: docker-compose up --build
+    # Run with: docker compose up --build

@@ -69,6 +69,7 @@ import {
 } from "../../hooks";
 import { enterFullscreen, exitFullscreen } from "../../utils/fullscreen";
 import { submitDerivedCollection, submitDocument } from "../../sync/ops";
+import { canEdit } from "../../sync/editGuard";
 import { resolveMcpUrl } from "../../remote-control/ws";
 
 // Build-time constant (env-derived only); null when the MCP URL is unknown.
@@ -145,7 +146,7 @@ export default function ControlPanel({
   const { selectedElement, setSelectedElement } = useSelect();
   const { transform, setTransform } = useTransform();
   const { t, i18n } = useTranslation();
-  const { version, gistId, setGistId } = useContext(IdContext);
+  const { version, gistId, setGistId, setLoadedFromGistId } = useContext(IdContext);
   const navigate = useNavigate();
 
   const invertLayout = (component) =>
@@ -774,6 +775,13 @@ export default function ControlPanel({
     if (layout.readOnly) return;
     setModal(MODAL.OPEN);
   };
+  // Also a document swap since "new" switches this tab in place instead of
+  // opening one; no hotkey reaches it today, but the check belongs with the
+  // other swap entry points rather than only on the menu item.
+  const newDiagram = () => {
+    if (layout.readOnly) return;
+    setModal(MODAL.NEW);
+  };
   const saveDiagramAs = () => setModal(MODAL.SAVEAS);
   const fullscreen = useFullscreen();
   const { setTasks } = useTasks();
@@ -782,6 +790,24 @@ export default function ControlPanel({
       .get(id)
       .then((diagram) => {
         if (diagram) {
+          // THE GATE IS RE-CHECKED HERE, AFTER THE AWAIT.
+          //
+          // The entry point already refused to start this swap while the tab
+          // is read-only, but Dexie sits between that check and the setters
+          // below, and the socket can drop inside that window. A swap that
+          // proceeds then HALF-APPLIES: the guarded setters (`setTables` and
+          // friends) become silent no-ops while `setDiagramId`, `setTitle`,
+          // `setTransform` and `window.name` — plain state no gate touches —
+          // still land. The editor ends up holding this diagram's identity
+          // with the previous diagram's content, and the next autosave writes
+          // that content into this row. See ../../sync/editGuard.js
+          // ("Document SWAPS are BLOCKED UPSTREAM"): the module-level
+          // predicate is what has to be asked, because `layout.readOnly` is
+          // React state this closure may be holding a stale copy of.
+          if (!canEdit()) {
+            Toast.error(t("read_only_no_swap"));
+            return;
+          }
           const dbType = diagram.database || DB.GENERIC;
           setDatabase(dbType);
           setDiagramId(diagram.id);
@@ -790,6 +816,11 @@ export default function ControlPanel({
           setRelationships(diagram.references);
           setAreas(diagram.areas);
           setGistId(diagram.gistId ?? "");
+          // Per-document state that autosave writes back on every tick, so it
+          // has to be swapped with the document rather than left pointing at
+          // the outgoing one — a stale value makes `?shareId=` resolve to the
+          // wrong row (see Workspace's `db.diagrams.get({ loadedFromGistId })`).
+          setLoadedFromGistId(diagram.loadedFromGistId ?? "");
           setNotes(diagram.notes);
           setTasks(diagram.todos ?? []);
           setTransform({
@@ -799,17 +830,16 @@ export default function ControlPanel({
           setUndoStack([]);
           setRedoStack([]);
           // `ensureTypeIds`/`ensureEnumIds` MINT ids, so they run once and the
-          // same arrays feed both the setter and the DOC op below.
-          let nextTypes = types;
-          let nextEnums = enums;
-          if (databases[dbType].hasTypes) {
-            nextTypes = ensureTypeIds(diagram.types);
-            setTypes(nextTypes);
-          }
-          if (databases[dbType].hasEnums) {
-            nextEnums = ensureEnumIds(diagram.enums);
-            setEnums(nextEnums);
-          }
+          // same arrays feed both the setter and the DOC op below. A target
+          // database WITHOUT enum/type support gets empty arrays rather than
+          // the outgoing diagram's: falling through to the context values used
+          // to ship the previous diagram's enums in the DOC op, so the backend
+          // - and every MCP read of it - kept reporting entities the
+          // swapped-in diagram never had.
+          const nextTypes = databases[dbType].hasTypes ? ensureTypeIds(diagram.types) : [];
+          const nextEnums = databases[dbType].hasEnums ? ensureEnumIds(diagram.enums) : [];
+          setTypes(nextTypes);
+          setEnums(nextEnums);
           submitDocument({
             database: dbType,
             tables: diagram.tables,
@@ -833,14 +863,16 @@ export default function ControlPanel({
   const menu = {
     file: {
       new: {
-        function: () => setModal(MODAL.NEW),
+        function: newDiagram,
+        disabled: layout.readOnly,
       },
-      new_window: {
-        function: () => {
-          const newWindow = window.open("/", "_blank");
-          newWindow.name = window.name;
-        },
-      },
+      // NO `new_window` ENTRY. Upstream has one (`window.open("/", "_blank")`
+      // carrying `window.name` along), and it cannot work in this fork: only
+      // ONE GUI may hold the remote-control socket, so the second window kicks
+      // this one with close code 4005 into the terminal `kicked` state — and
+      // both windows then keep autosaving the SAME Dexie row, since a kicked
+      // tab's autosave is not suspended. The i18n key is left in the locale
+      // files; it is dead, not wrong.
       open: {
         function: open,
         shortcut: "Ctrl+O",

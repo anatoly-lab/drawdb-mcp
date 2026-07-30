@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 import { DB, MODAL, STATUS, State } from "../../../data/constants";
 import { databases } from "../../../data/databases";
 import { db } from "../../../data/db";
+import { newDiagramRecord } from "../../../data/newDiagram";
 import {
   useAreas,
   useDiagram,
@@ -24,6 +25,7 @@ import { importSQL } from "../../../utils/importSQL";
 import { ensureEnumIds, ensureTypeIds } from "@drawdb-mcp/diagram-core";
 import { getModalTitle, getModalWidth, getOkText } from "../../../utils/modalData";
 import { submitDocument } from "../../../sync/ops";
+import { canEdit } from "../../../sync/editGuard";
 import CodeEditor from "../../CodeEditor";
 import ImportDiagram from "./ImportDiagram";
 import ImportSource from "./ImportSource";
@@ -46,11 +48,10 @@ const extensionToLanguage = {
  * The modals whose OK button REPLACES the whole document. They are the only
  * ones this component gates on `layout.readOnly`; the rest (export, rename,
  * language, table width, share) touch nothing the edit gate cares about.
- * NEW is deliberately absent: `createNewDiagram` is `window.open("/")` —
- * navigation to a fresh tab, touching nothing in this one (same as the
- * always-enabled `new_window` menu entry).
+ * NEW belongs here since `createNewDiagram` stopped being `window.open("/")`
+ * and became a swap of THIS tab's document, identical in kind to OPEN.
  */
-const SWAP_MODALS = new Set([MODAL.OPEN, MODAL.IMPORT, MODAL.IMPORT_SRC]);
+const SWAP_MODALS = new Set([MODAL.NEW, MODAL.OPEN, MODAL.IMPORT, MODAL.IMPORT_SRC]);
 
 export default function Modal({
   modal,
@@ -64,7 +65,7 @@ export default function Modal({
   importFrom,
 }) {
   const { t, i18n } = useTranslation();
-  const { setGistId } = useContext(IdContext);
+  const { setGistId, setLoadedFromGistId } = useContext(IdContext);
   // The collection VALUES are read as well as written: the DOC ops below ship
   // all seven keys, including the ones a given import path does not touch.
   const { tables, relationships, setTables, setRelationships, database, setDatabase } =
@@ -90,6 +91,11 @@ export default function Modal({
     message: "",
   });
   const [selectedTemplateId, setSelectedTemplateId] = useState(-1);
+  // null = "untouched", i.e. inherit whatever the CURRENT diagram uses. Kept as
+  // a sentinel rather than seeded with `database` so the fallback is read live:
+  // the reset below runs after a swap has already changed `database`, and a
+  // seeded value would be one diagram behind from then on.
+  const [selectedDb, setSelectedDb] = useState(null);
   const [selectedDiagramId, setSelectedDiagramId] = useState(0);
   const [saveAsTitle, setSaveAsTitle] = useState(title);
 
@@ -129,6 +135,24 @@ export default function Modal({
       .get(id)
       .then((diagram) => {
         if (diagram) {
+          // THE GATE IS RE-CHECKED HERE, AFTER THE AWAIT.
+          //
+          // The entry point already refused to start this swap while the tab
+          // is read-only, but Dexie sits between that check and the setters
+          // below, and the socket can drop inside that window. A swap that
+          // proceeds then HALF-APPLIES: the guarded setters (`setTables` and
+          // friends) become silent no-ops while `setDiagramId`, `setTitle`,
+          // `setTransform` and `window.name` — plain state no gate touches —
+          // still land. The editor ends up holding this diagram's identity
+          // with the previous diagram's content, and the next autosave writes
+          // that content into this row. See ../../../sync/editGuard.js
+          // ("Document SWAPS are BLOCKED UPSTREAM"): the module-level
+          // predicate is what has to be asked, because `layout.readOnly` is
+          // React state this closure may be holding a stale copy of.
+          if (!canEdit()) {
+            Toast.error(t("read_only_no_swap"));
+            return;
+          }
           const dbType = diagram.database || DB.GENERIC;
           setDatabase(dbType);
           setDiagramId(diagram.id);
@@ -139,22 +163,28 @@ export default function Modal({
           setNotes(diagram.notes);
           setTasks(diagram.todos ?? []);
           setGistId(diagram.gistId ?? "");
+          // Per-document state that autosave writes back on every tick, so it
+          // has to be swapped with the document rather than left pointing at
+          // the outgoing one — a stale value makes `?shareId=` resolve to the
+          // wrong row (see Workspace's `db.diagrams.get({ loadedFromGistId })`).
+          setLoadedFromGistId(diagram.loadedFromGistId ?? "");
           setTransform({
             pan: diagram.pan,
             zoom: diagram.zoom,
           });
           setUndoStack([]);
           setRedoStack([]);
-          let nextTypes = types;
-          let nextEnums = enums;
-          if (databases[dbType].hasTypes) {
-            nextTypes = ensureTypeIds(diagram.types);
-            setTypes(nextTypes);
-          }
-          if (databases[dbType].hasEnums) {
-            nextEnums = ensureEnumIds(diagram.enums);
-            setEnums(nextEnums);
-          }
+          // `ensureTypeIds`/`ensureEnumIds` MINT ids, so they run once and the
+          // same arrays feed both the setter and the DOC op below. A target
+          // database WITHOUT enum/type support gets empty arrays rather than
+          // the outgoing diagram's: falling through to the context values used
+          // to ship the previous diagram's enums in the DOC op, so the backend
+          // - and every MCP read of it - kept reporting entities the
+          // swapped-in diagram never had.
+          const nextTypes = databases[dbType].hasTypes ? ensureTypeIds(diagram.types) : [];
+          const nextEnums = databases[dbType].hasEnums ? ensureEnumIds(diagram.enums) : [];
+          setTypes(nextTypes);
+          setEnums(nextEnums);
           submitDocument({
             database: dbType,
             tables: diagram.tables,
@@ -279,9 +309,55 @@ export default function Modal({
     }
   };
 
-  const createNewDiagram = (id) => {
-    const newWindow = window.open("/");
-    newWindow.name = "lt " + id;
+  /**
+   * A new diagram is minted in Dexie and then OPENED, rather than handed to a
+   * fresh tab as `window.name = "lt <id>"`. A second tab would kick this one
+   * off the remote-control socket and then adopt the backend's existing
+   * diagram, so "new" showed the old chart in a new window.
+   *
+   * Going through `loadDiagram` is what keeps it a single document swap: it is
+   * the one path that ships the swapped-in document to the backend, clears the
+   * undo/redo stacks and rewrites `window.name`. The OUTGOING diagram is left
+   * in Dexie untouched — autosave has been writing it all along — so it stays
+   * reachable from Open, exactly as it does when Open swaps documents.
+   *
+   * Template id 0 (the modal's "Blank" tile) and the unselected -1 both mean
+   * blank; `db.templates` ids start at 1.
+   *
+   * `blankDatabase` only reaches a blank diagram — a template carries its own
+   * dialect, which is why the modal hides the picker while one is selected.
+   *
+   * `db.diagrams.add` below mints a fresh row with the newest `lastModified`,
+   * so a fresh tab would boot straight into it (`Workspace.jsx` loads
+   * `orderBy("lastModified").last()`) if it were left behind empty. The gate
+   * is therefore checked TWICE before `loadDiagram` ever runs:
+   *  1. Before `add`, after the `templates.get` await (a read, so nothing to
+   *     clean up if it bails here — no row exists yet).
+   *  2. After `add` resolves, because that await reopens the same
+   *     drop-the-socket-mid-await window the first check just closed. This
+   *     time the row DOES exist, so bailing deletes it — purely local
+   *     IndexedDB cleanup, not a synced or gated action.
+   * `loadDiagram` re-checks a third time after its own Dexie await (~line
+   * 152), for the same reason — see the comment there. That check is not
+   * covered by the cleanup above (it fires after this function has already
+   * handed off), so it stays the cheap, already-accepted half of the trade:
+   * an orphan row, visible from Open, empty, harmless.
+   */
+  const createNewDiagram = async (templateId, blankDatabase) => {
+    const template = templateId > 0 ? await db.templates.get(templateId) : null;
+    if (!canEdit()) {
+      Toast.error(t("read_only_no_swap"));
+      return;
+    }
+    const newId = await db.diagrams.add(newDiagramRecord(template, blankDatabase));
+    if (!canEdit()) {
+      // The row above was just minted by this same function — deleting it
+      // is purely local cleanup, not a synced or gated action.
+      await db.diagrams.delete(newId);
+      Toast.error(t("read_only_no_swap"));
+      return;
+    }
+    await loadDiagram(newId);
   };
 
   const getModalOnOk = async () => {
@@ -322,10 +398,30 @@ export default function Modal({
         setTitle(saveAsTitle);
         setModal(MODAL.NONE);
         return;
-      case MODAL.NEW:
-        createNewDiagram(selectedTemplateId);
+      case MODAL.NEW: {
+        // CLOSED BEFORE THE AWAIT, like MODAL.OPEN above. Semi neither disables
+        // nor awaits `onOk`, so a modal still up across `createNewDiagram`'s
+        // Dexie round trips takes a second click — two rows minted and two
+        // document swaps racing each other. Closing first is what makes the
+        // second click harmless: `modal` is MODAL.NONE by the time it is
+        // dispatched (React flushes discrete events synchronously), so it falls
+        // through to `default` and does nothing.
+        //
+        // The template id and the picked database are therefore READ INTO
+        // LOCALS first, and the error path is a toast rather than this modal's
+        // own `error` banner — by then there is no modal left to show a banner
+        // in.
+        const templateId = selectedTemplateId;
+        const blankDatabase = selectedDb ?? database;
         setModal(MODAL.NONE);
+        setSelectedTemplateId(-1);
+        setSelectedDb(null);
+        await createNewDiagram(templateId, blankDatabase).catch((error) => {
+          console.log(error);
+          Toast.error(t("oops_smth_went_wrong"));
+        });
         return;
+      }
       case MODAL.LANGUAGE:
         i18n.changeLanguage(uncontrolledLanguage);
         setModal(MODAL.NONE);
@@ -361,6 +457,8 @@ export default function Modal({
           <New
             selectedTemplateId={selectedTemplateId}
             setSelectedTemplateId={setSelectedTemplateId}
+            database={selectedDb ?? database}
+            setDatabase={setSelectedDb}
           />
         );
       case MODAL.RENAME:
@@ -438,6 +536,14 @@ export default function Modal({
           src: "",
           overwrite: false,
         });
+        // Back to "nothing picked". Without it the NEW modal reopens with the
+        // last template still highlighted, and an OK pressed out of habit forks
+        // that template again instead of creating the blank diagram the reopened
+        // modal appears to be offering. -1 and 0 both mean blank; -1 is the
+        // "untouched" one, so it is the one restored here. Same for the
+        // database pick, whose "untouched" value is null (inherit).
+        setSelectedTemplateId(-1);
+        setSelectedDb(null);
       }}
       onCancel={() => {
         if (modal === MODAL.RENAME) setUncontrolledTitle(title);
@@ -465,6 +571,9 @@ export default function Modal({
           (modal === MODAL.SAVEAS && saveAsTitle === "") ||
           (modal === MODAL.IMPORT_SRC && importSource.src === ""),
         hidden: modal === MODAL.SHARE,
+        // Semi hard-codes aria-label="confirm" on the OK button; override it so
+        // the accessible name matches the visible label (WCAG 2.5.3).
+        "aria-label": getOkText(modal),
       }}
       hasCancel={modal !== MODAL.SHARE}
       cancelText={t("cancel")}

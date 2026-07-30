@@ -283,6 +283,8 @@ const en = {
       "Disconnected from the AI backend, reconnecting - editing is paused until the diagram is back in sync.",
     sync_kicked:
       "Connection taken over by another tab/window - editing is paused. Reload this page to take control.",
+    read_only_no_swap:
+      "Read-only while disconnected — cannot switch diagrams",
   },
 };
 

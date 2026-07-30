@@ -1,4 +1,4 @@
-import { Page } from "playwright";
+import { Locator, Page } from "playwright";
 import { waitForWsConnected } from "../helpers/browser";
 import {
   attachToKeeper,
@@ -38,6 +38,15 @@ const UI_TIMEOUT_MS = 30_000;
 /** Ceiling for the bounded polls below. Generous: they exit on the condition, not the clock. */
 const POLL_TIMEOUT_MS = 20_000;
 const POLL_INTERVAL_MS = 500;
+/**
+ * How long a modal is given to appear before "it did not appear" is believed.
+ *
+ * The one fixed wait in this file, and it is a fixed wait for the right reason:
+ * `waitUntil` exists to stop polling a clock instead of a condition, but the
+ * ABSENCE of a modal is not a condition — there is nothing to poll for, so the
+ * only honest test is to give the app a beat and then look.
+ */
+const MODAL_SETTLE_MS = 1_500;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -109,6 +118,57 @@ async function withKeeperBrowser<T>(fn: (pages: Page[]) => T): Promise<T> {
   } finally {
     await detachFromKeeper(browser);
   }
+}
+
+/**
+ * Open the ControlPanel's "File" dropdown.
+ *
+ * ROLE AND TEXT ONLY, no test ids: nothing in this codebase carries one, and
+ * the two things reached for here are as stable as a test id would be. The
+ * trigger is the menu bar's category label — `t("file")`, rendered by
+ * `ControlPanel.jsx` as the dropdown's child — and the entries are Semi's
+ * `Dropdown.Item`, which renders `role="menuitem"` with `aria-disabled`.
+ *
+ * The dropdown is HOVER-triggered (Semi's default), and `click()` hovers on the
+ * way in, so one click both opens the menu and leaves the virtual cursor on the
+ * trigger — which is what keeps the menu up afterwards, since Playwright only
+ * moves the mouse when told to. A test that wants the menu to stay open must
+ * therefore simply not click anything else.
+ */
+async function openFileMenu(page: Page): Promise<void> {
+  await page.getByText("File", { exact: true }).first().click({ timeout: UI_TIMEOUT_MS });
+  await fileMenuEntry(page, "New").waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+}
+
+/** One entry of the currently open menu, by its visible label. */
+function fileMenuEntry(page: Page, name: string): Locator {
+  return page.getByRole("menuitem", { name, exact: true }).first();
+}
+
+/** The "Create new diagram" modal, scoped so the assertions cannot pick up another dialog. */
+function newDiagramDialog(page: Page): Locator {
+  return page.locator('[role="dialog"]').filter({ hasText: "Create new diagram" }).first();
+}
+
+/** Drive File > New > Blank > Create, exactly as a user would. */
+async function createBlankDiagramFromMenu(page: Page): Promise<void> {
+  await openFileMenu(page);
+  await fileMenuEntry(page, "New").click({ timeout: UI_TIMEOUT_MS });
+
+  const dialog = newDiagramDialog(page);
+  await dialog.waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+  // The "Blank" tile. Selecting it explicitly rather than relying on the
+  // modal's unselected default, because those are only INCIDENTALLY the same
+  // thing (-1 and 0 both mean blank) and a user does click the tile.
+  await dialog.getByText("Blank", { exact: true }).first().click({ timeout: UI_TIMEOUT_MS });
+  await dialog
+    .getByRole("button", { name: "Create", exact: true })
+    .first()
+    .click({ timeout: UI_TIMEOUT_MS });
+  // The modal is closed SYNCHRONOUSLY, before the Dexie writes it kicks off, so
+  // this resolving does not mean the swap is done — the assertions that follow
+  // wait for the swap itself.
+  await dialog.waitFor({ state: "hidden", timeout: UI_TIMEOUT_MS });
 }
 
 /**
@@ -381,6 +441,168 @@ describe("Sync (backend as source of truth)", () => {
     // about the DOCUMENT, not just about the buttons.
     const after = callTool("get_diagram", {}) as ToolResult;
     expect(after.summary?.tableCount).toBe(tableCountBefore);
+  });
+
+  /**
+   * "File > New", which in this fork is a DOCUMENT SWAP OF THIS TAB rather than
+   * upstream's `window.open("/")` — a second window would kick this one off the
+   * socket (close code 4005) and then adopt the backend's existing diagram, so
+   * "new" showed the old chart in a new window.
+   *
+   * Swapping in place makes it the same kind of operation as Open or Import,
+   * and it inherits their two obligations: the backend must end up holding the
+   * NEW document (a DOC op that replaces, not merges), and the whole path must
+   * be shut while the tab cannot submit — which is the second test here.
+   */
+  describe("File > New", () => {
+    const preNewTableName = "before_new_table";
+    const outageTableName = "survives_the_outage";
+
+    beforeAll(() => {
+      resetDiagram();
+    });
+
+    it("swaps the tab onto a fresh document, and the backend adopts it", async () => {
+      const added = callTool("add_table", {
+        name: preNewTableName,
+        fields: [{ name: "id", type: "INTEGER", primary: true, notNull: true }],
+      }) as ToolResult;
+      expect(added.success).toBe(true);
+      expect(diagramTableNames()).toContain(preNewTableName);
+
+      await withKeeperPage(async (page) => {
+        await waitForWsConnected(page);
+        await dismissDatabasePicker(page);
+        // Wait for the push to LAND before creating the new diagram. Without
+        // this the test would happily pass against a tab that had been empty
+        // all along, which is the one thing it is not trying to prove.
+        await page
+          .getByText(preNewTableName, { exact: true })
+          .first()
+          .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+
+        await createBlankDiagramFromMenu(page);
+
+        // The tab's half of the swap: the side panel's own count of what it is
+        // holding, which is zero because this is a blank diagram.
+        await page
+          .getByText("Tables (0)", { exact: true })
+          .first()
+          .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      });
+
+      // The backend's half. The DOC op the swap submits carries `clearCurrent`,
+      // so the authoritative state is REPLACED — a merge would leave the table
+      // the tab has just walked away from sitting in the diagram of record.
+      await waitUntil("the backend to hold the new, empty document", () => {
+        const diagram = callTool("get_diagram", {}) as ToolResult;
+        return diagram.summary?.tableCount === 0;
+      });
+      expect(diagramTableNames()).not.toContain(preNewTableName);
+
+      // The OUTGOING diagram is only gone from the backend: it is still a row
+      // in Dexie, reachable from Open. That half is the editor's own business
+      // and there is no MCP surface that can see it, so it is not asserted here
+      // — noted so a future reader does not read the assertion above as "the
+      // old diagram was destroyed".
+    });
+
+    it("is inert while the socket is down", async () => {
+      // A "new diagram" while disconnected is the WORST case of the divergence
+      // the A-strict gate exists to prevent: not one unsubmitted edit but a
+      // whole document the backend never hears about, plus a new Dexie identity
+      // for the tab. So the menu entry is disabled off `layout.readOnly` — this
+      // pins that, and pins that the diagram of record survives the outage.
+      const added = callTool("add_table", {
+        name: outageTableName,
+        fields: [{ name: "id", type: "INTEGER", primary: true, notNull: true }],
+      }) as ToolResult;
+      expect(added.success).toBe(true);
+      const before = diagramTableNames();
+      expect(before).toContain(outageTableName);
+
+      await withKeeperPage(async (page) => {
+        await waitForWsConnected(page);
+        await dismissDatabasePicker(page);
+        // Let the push land BEFORE the fault is installed. Two reasons: the
+        // tab should be holding the same document the backend is when the
+        // outage starts, and `interceptRemoteControlSocket` reloads the page —
+        // a reload racing the push would reopen the tab on a Dexie row that
+        // never saw the table, which has nothing to do with what is being
+        // tested here.
+        await page
+          .getByText(outageTableName, { exact: true })
+          .first()
+          .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+
+        // Same discipline as the read-only test above: the keeper's self-heal
+        // reloads a page that has been disconnected for a poll interval, and
+        // this test disconnects on purpose, so the heal is suppressed for the
+        // duration and restored in the `finally`.
+        await setKeeperHealSuppressed(page, true);
+        const fault = await interceptRemoteControlSocket(page);
+        try {
+          await waitForWsConnected(page);
+          await dismissDatabasePicker(page);
+
+          const newEntry = fileMenuEntry(page, "New");
+          const dialog = newDiagramDialog(page);
+
+          // Baseline: the entry is live while connected. An entry that was dead
+          // already would make everything below pass for no reason.
+          await openFileMenu(page);
+          expect(await newEntry.isEnabled()).toBe(true);
+
+          // The menu is deliberately LEFT OPEN across the break — nothing here
+          // moves the mouse, so Semi's hover dropdown stays up, and the same
+          // entry re-rendering as disabled is exactly what is being watched.
+          await fault.break();
+          await page
+            .getByText("AI Disconnected", { exact: true })
+            .first()
+            .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+          await waitUntil("File > New to go dead", () => newEntry.isDisabled());
+
+          // Greyed out is not the claim; INERT is. `force` is required
+          // precisely BECAUSE the entry is disabled: an ordinary click would
+          // wait for it to become actionable and then fail on the timeout,
+          // which would pass this test for entirely the wrong reason.
+          await newEntry.click({ force: true, timeout: UI_TIMEOUT_MS });
+          await sleep(MODAL_SETTLE_MS);
+          expect(await dialog.isVisible()).toBe(false);
+
+          // And it comes back on its own, with no reload and no user action.
+          fault.heal();
+          await waitForWsConnected(page);
+          await waitUntil("File > New to come back", () => newEntry.isEnabled());
+        } finally {
+          await fault.dispose();
+          await setKeeperHealSuppressed(page, false);
+        }
+      });
+
+      // PUT THE PAGE BACK ON A DIRECT SOCKET from a connection that never
+      // installed the interception — see the read-only test for the full
+      // explanation of why the order (dispose, detach, re-attach, navigate)
+      // matters and what a ghost socket costs the specs that follow.
+      await withKeeperPage(async (page) => {
+        await page.goto(`${getGuiUrl()}/`, {
+          timeout: UI_TIMEOUT_MS,
+          waitUntil: "domcontentloaded",
+        });
+        await waitForWsConnected(page);
+        await dismissDatabasePicker(page);
+        // The tab is back on the same document it had before the outage.
+        await page
+          .getByText(outageTableName, { exact: true })
+          .first()
+          .waitFor({ state: "visible", timeout: UI_TIMEOUT_MS });
+      });
+
+      // The document of record is untouched: no empty diagram was ever
+      // submitted, and the reconnect handshake did not adopt one either.
+      expect([...diagramTableNames()].sort()).toEqual([...before].sort());
+    });
   });
 
   /**

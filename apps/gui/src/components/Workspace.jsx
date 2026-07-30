@@ -567,7 +567,16 @@ export default function WorkSpace() {
           WorkSpace) so the remote-control handler hooks can read the entity
           contexts. Renders no UI. */}
       {remoteControlEnabled && <RemoteControl />}
-      <IdContext.Provider value={{ gistId, setGistId, version, setVersion }}>
+      <IdContext.Provider
+        value={{
+          gistId,
+          setGistId,
+          loadedFromGistId,
+          setLoadedFromGistId,
+          version,
+          setVersion,
+        }}
+      >
         <ControlPanel
           diagramId={id}
           setDiagramId={setId}
