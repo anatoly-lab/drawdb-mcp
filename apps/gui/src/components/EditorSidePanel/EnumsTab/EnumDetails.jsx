@@ -38,10 +38,16 @@ export default function EnumDetails({ data }) {
           onBlur={(e) => {
             if (e.target.value === editField.name) return;
 
+            // The cascade's address list, replayed by ControlPanel's undo/redo
+            // as `updateField(x.tid, x.fid, ...)`. `fid` MUST be the field's
+            // nanoid: it used to be the array index, which `updateField` looks
+            // up as `f.id === fid` and never matched, so undoing an enum rename
+            // silently left every cascaded field type on the new name (and, now
+            // that core rejects the unknown id, cost a repair pull as well).
             const updatedFields = tables.reduce((acc, table) => {
-              table.fields.forEach((field, i) => {
+              table.fields.forEach((field) => {
                 if (field.type.toLowerCase() === data.name.toLowerCase()) {
-                  acc.push({ tid: table.id, fid: i });
+                  acc.push({ tid: table.id, fid: field.id });
                 }
               });
               return acc;

@@ -5,6 +5,7 @@ import {
   applyUpdateField,
   createEmptyState,
   DiagramCoreError,
+  hasField,
   resolveDeps,
 } from "../src/index.js";
 import type { OpOf } from "../src/index.js";
@@ -116,24 +117,69 @@ describe("updateField", () => {
     expect(next.tables[0]?.fields[1]).toMatchObject({ id: "f2", name: "renamed", notNull: true });
   });
 
-  it("is a SILENT no-op for unknown table or field ids (GUI parity)", () => {
-    const state = base();
-    expect(
-      applyOp(state, {
-        type: "updateField",
-        tableId: "ghost",
-        fieldId: "f1",
-        updates: { name: "x" },
-      }).state.tables,
-    ).toEqual(state.tables);
-    expect(
-      applyOp(state, {
+  it("REJECTS an unknown table id (the MCP tool must not report success)", () => {
+    // Used to be a silent no-op for GUI parity; `update_field` then answered
+    // "Field <id> updated successfully" having changed nothing. The GUI keeps
+    // its tolerance at the call site instead - see the comment in ../src/apply/fields.ts.
+    const op = {
+      type: "updateField",
+      tableId: "ghost",
+      fieldId: "f1",
+      updates: { name: "x" },
+    } as const;
+    expect(() => applyOp(base(), op)).toThrow(DiagramCoreError);
+    // Message parity with addField: unquoted id.
+    expect(() => applyOp(base(), op)).toThrow("Table ghost not found");
+    try {
+      applyOp(base(), op);
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toBeInstanceOf(DiagramCoreError);
+      expect((error as DiagramCoreError).code).toBe("NOT_FOUND");
+      expect((error as DiagramCoreError).details).toEqual({ tableId: "ghost" });
+    }
+  });
+
+  it("REJECTS a field id that is absent from an EXISTING table", () => {
+    const op = {
+      type: "updateField",
+      tableId: "t1",
+      fieldId: "ghost",
+      updates: { name: "x" },
+    } as const;
+    expect(() => applyOp(base(), op)).toThrow("Field ghost not found in table t1");
+    try {
+      applyOp(base(), op);
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toBeInstanceOf(DiagramCoreError);
+      expect((error as DiagramCoreError).code).toBe("NOT_FOUND");
+      // Both ids, like deleteField - the pair is the address.
+      expect((error as DiagramCoreError).details).toEqual({ tableId: "t1", fieldId: "ghost" });
+    }
+  });
+
+  it("scopes the field lookup to the TARGET table (a field id from another one is unknown)", () => {
+    // `g1` exists, but on t2 - so t1/g1 is not an address in this diagram.
+    expect(() =>
+      applyOp(base(), {
         type: "updateField",
         tableId: "t1",
-        fieldId: "ghost",
+        fieldId: "g1",
         updates: { name: "x" },
-      }).state.tables,
-    ).toEqual(state.tables);
+      }),
+    ).toThrow("Field g1 not found in table t1");
+  });
+
+  it("checks the table BEFORE the field, like addField", () => {
+    expect(() =>
+      applyOp(base(), {
+        type: "updateField",
+        tableId: "ghost",
+        fieldId: "alsoGhost",
+        updates: { name: "x" },
+      }),
+    ).toThrow("Table ghost not found");
   });
 
   it("keeps unknown keys in `updates` (loose schemas survive .omit().partial())", () => {
@@ -198,6 +244,62 @@ describe("updateField", () => {
       resolveDeps(),
     );
     expect(next.tables).toEqual(state.tables);
+  });
+
+  it("does not mutate the input state", () => {
+    const state = base();
+    expectNoMutation(state, () =>
+      applyOp(state, {
+        type: "updateField",
+        tableId: "t1",
+        fieldId: "f1",
+        updates: { name: "renamed" },
+      }),
+    );
+  });
+});
+
+describe("hasField", () => {
+  it("answers for a present pair, an unknown field and an unknown table", () => {
+    const state = base();
+    expect(hasField(state, "t1", "f1")).toBe(true);
+    expect(hasField(state, "t1", "ghost")).toBe(false);
+    // No table, no throw — a predicate, unlike `selectTable`.
+    expect(hasField(state, "ghost", "f1")).toBe(false);
+  });
+
+  it("scopes the field to its own table", () => {
+    // `g1` lives on t2, so t1/g1 is not an address (same rule addField relies on).
+    expect(hasField(base(), "t1", "g1")).toBe(false);
+    expect(hasField(base(), "t2", "g1")).toBe(true);
+  });
+
+  it("takes a bare tables slice (what the GUI's setTables updaters hand it)", () => {
+    expect(hasField({ tables: base().tables }, "t1", "f2")).toBe(true);
+  });
+
+  it("is EXACTLY applyUpdateField's accept condition", () => {
+    // The contract the GUI's two `updateField` call sites lean on: they skip the
+    // reducer when this is false, so a pair it accepts must never make the
+    // reducer throw, and one it rejects must never be silently applied.
+    const state = base();
+    const pairs: [string, string][] = [
+      ["t1", "f1"],
+      ["t2", "g1"],
+      ["t1", "g1"],
+      ["t1", "ghost"],
+      ["ghost", "f1"],
+      ["ghost", "ghost"],
+    ];
+    for (const [tableId, fieldId] of pairs) {
+      const op = { type: "updateField", tableId, fieldId, updates: { name: "x" } } as const;
+      const accepted = hasField(state, tableId, fieldId);
+      if (accepted) {
+        expect(applyOp(state, op).state.tables).not.toEqual(state.tables);
+      } else {
+        expect(() => applyOp(state, op)).toThrow(DiagramCoreError);
+      }
+    }
   });
 });
 

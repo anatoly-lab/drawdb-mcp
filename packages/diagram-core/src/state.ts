@@ -126,3 +126,34 @@ export function selectTable(
 
   return table;
 }
+
+/**
+ * Is `fieldId` addressable on `tableId`? — i.e. exactly the condition
+ * `applyUpdateField` accepts. That function calls this on its happy path
+ * (apply/fields.ts), so the predicate and the reducer's NOT_FOUND guards
+ * cannot drift apart.
+ *
+ * It is exported for the GUI's two `updateField` call sites
+ * (context/DiagramContextProvider.jsx and
+ * remote-control/handlers/useFieldHandlers.js): both run the reducer INSIDE a
+ * `setTables` updater, where a throw kills the render instead of reaching a
+ * caller, so they have to ask before applying. Sharing one predicate with the
+ * reducer is what keeps their skip condition and its NOT_FOUND guard from
+ * drifting apart in a language that would not catch it.
+ *
+ * DELIBERATELY NOT ROUTED THROUGH HERE: the equivalent lookup inlined in
+ * DiagramContextProvider.deleteField. That one guards `applyDeleteField`'s
+ * accept condition, which is free to diverge from this one.
+ *
+ * A boolean rather than the field itself: neither call site wants the entity —
+ * they hand `prev` back untouched when the answer is no — and returning one
+ * read out of a snapshot they are about to replace would only invite using it.
+ */
+export function hasField(
+  // Same narrowing as `selectTable` above, for the same reason.
+  state: Pick<DiagramState, "tables">,
+  tableId: string,
+  fieldId: string,
+): boolean {
+  return state.tables.find((t) => t.id === tableId)?.fields.some((f) => f.id === fieldId) ?? false;
+}

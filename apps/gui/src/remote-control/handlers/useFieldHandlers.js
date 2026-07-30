@@ -1,4 +1,4 @@
-import { applyAddField, applyUpdateField } from "@drawdb-mcp/diagram-core";
+import { applyAddField, applyUpdateField, hasField } from "@drawdb-mcp/diagram-core";
 import { useDiagram } from "../../hooks";
 import { mcpCoreDeps } from "../../utils/diagramCore";
 import { useServerHandler } from "../ws";
@@ -54,11 +54,28 @@ export default function useFieldHandlers() {
       fieldId: params.fieldId,
       updates: params.updates,
     };
-    // Functional updater for the same reason as addField; `applyUpdateField`
-    // never throws (unknown ids are a silent no-op), so no guard is needed.
-    diagram.setTables(
-      (prev) =>
-        applyUpdateField({ database: diagram.database, tables: prev }, op, mcpCoreDeps).tables,
+    // Functional updater for the same reason as addField, and tolerant because
+    // `applyUpdateField` REJECTS an unknown table/field pair (the MCP tool must
+    // not report success for a typo'd id) while a throw from inside an updater
+    // kills the render rather than reaching a caller. `hasField` is the core's
+    // own acceptance test, so the skip cannot drift from what core would take.
+    //
+    // NO PRE-VALIDATION HERE, unlike addField above and updateArea/deleteArea
+    // in useAreaHandlers.js — a deliberate divergence, not an omission. A
+    // pre-check can only run against `diagram.tables`, the render snapshot,
+    // which is one React commit behind the `prev` the updater is given: an
+    // `add_field` push followed straight away by `update_field` for that same
+    // field can land in ONE React batch, and the check would then false-reject
+    // a push the updater is about to apply perfectly well. (useAreaHandlers'
+    // addArea comment documents the same batching trap for its index check,
+    // which is why THAT validation lives on the provider's counter instead.)
+    // Since a rejection here reaches nothing but a warning in the backend log
+    // — `DrawDBClientService.push` swallows it, the state is already committed —
+    // there is nothing on the other side of that trade to pay for it with.
+    diagram.setTables((prev) =>
+      hasField({ tables: prev }, params.tableId, params.fieldId)
+        ? applyUpdateField({ database: diagram.database, tables: prev }, op, mcpCoreDeps).tables
+        : prev,
     );
   });
 

@@ -8,6 +8,7 @@ import {
   applyUpdateField,
   applyUpdateRelationship,
   applyUpdateTable,
+  hasField,
 } from "@drawdb-mcp/diagram-core";
 import { Action, DB, ObjectType } from "../data/constants";
 import { useTransform, useUndoRedo, useSelect } from "../hooks";
@@ -206,16 +207,36 @@ export default function DiagramContextProvider({ children }) {
   };
 
   const updateField = (tid, fid, updatedValues) => {
-    setTables(
-      (prev) =>
-        applyUpdateField(
-          { database, tables: prev },
-          { type: "updateField", tableId: tid, fieldId: fid, updates: updatedValues },
-          // `coreDeps` keeps applyFieldTypeDefaults at the core's identity
-          // default: GUI-originated retypes already write their own `size`
-          // (TableField.jsx). The MCP path injects the backfill instead.
-          coreDeps,
-        ).tables,
+    setTables((prev) =>
+      // Tolerant, and it has to be: core REJECTS an unknown table/field pair
+      // (NOT_FOUND, so a typo'd id cannot pass for a successful MCP write) and
+      // a throw inside a state updater kills the render instead of reaching a
+      // caller. The GUI's own semantics here has always been "silent no-op" —
+      // ControlPanel's enum/type rename undo/redo replays a RECORDED field
+      // list (`a.updatedFields`), which can address a field that is no longer
+      // there, so the skip is load-bearing, not defensive. Same shape as
+      // AreasContextProvider.updateArea / NotesContextProvider.updateNote.
+      //
+      // `hasField` is the core's own acceptance test (diagram-core's state.ts),
+      // NOT a re-implementation of it — applyUpdateField gates on the same
+      // predicate, so this cannot drift into skipping a pair core would accept.
+      //
+      // The `submitOp` below is deliberately UNCONDITIONAL: the backend is the
+      // authority, and a skip here means only that this tab's snapshot is
+      // behind. The corollary is that the replay case above still ships an op
+      // the backend rejects, which costs a `pullDiagram` repair and the undo
+      // stacks with it — see sync/SyncBridge.jsx. Narrowing the window is the
+      // job of whoever recorded the stale address, not of this guard.
+      hasField({ tables: prev }, tid, fid)
+        ? applyUpdateField(
+            { database, tables: prev },
+            { type: "updateField", tableId: tid, fieldId: fid, updates: updatedValues },
+            // `coreDeps` keeps applyFieldTypeDefaults at the core's identity
+            // default: GUI-originated retypes already write their own `size`
+            // (TableField.jsx). The MCP path injects the backfill instead.
+            coreDeps,
+          ).tables
+        : prev,
     );
     // The backend runs `withTypeDefaults` on a retype where the GUI does not.
     // Not a divergence in practice: the GUI's only retype path (TableField's

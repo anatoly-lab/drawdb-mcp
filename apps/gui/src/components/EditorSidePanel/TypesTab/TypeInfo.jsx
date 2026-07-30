@@ -48,10 +48,16 @@ export default function TypeInfo({ index, data }) {
             onBlur={(e) => {
               if (e.target.value === editField.name) return;
 
+              // Same as EnumDetails.jsx: `fid` is the TABLE field's nanoid, not
+              // its array index. ControlPanel's undo/redo replays this list as
+              // `updateField(x.tid, x.fid, ...)`, which matches on `f.id`, so an
+              // index never reverted the cascaded field types. (Note these are
+              // table fields, unrelated to this type's own index-addressed
+              // `fields` — see the `a.fid` uses on the TYPE branch there.)
               const updatedFields = tables.reduce((acc, table) => {
-                table.fields.forEach((field, i) => {
+                table.fields.forEach((field) => {
                   if (field.type.toLowerCase() === data.name.toLowerCase()) {
-                    acc.push({ tid: table.id, fid: i });
+                    acc.push({ tid: table.id, fid: field.id });
                   }
                 });
                 return acc;
