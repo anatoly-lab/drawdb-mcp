@@ -54,11 +54,16 @@ export class ImportDBMLTool {
       }
 
       const clearCurrent = input.clearCurrent ?? true;
+      // `warnings` is DESTRUCTURED OFF, not spread into the op: it is the parse's
+      // report on itself (the refs `fromDBML` could not store), not diagram data,
+      // and `diagramImportSchema` is a `looseObject` that would carry it into the
+      // payload unremarked.
+      const { warnings: parseWarnings, ...parsedRest } = parsed;
       // `ParsedDbmlDiagram`'s entities are precise interfaces; the op's
       // `diagramImportSchema` types them as index-signature'd loose objects.
       // The two describe the same JSON, so the cast is a shape-erasure, and the
       // op is validated by zod at `apply()` anyway.
-      const parsedDiagram = parsed as unknown as DrawDBDiagramImport;
+      const parsedDiagram = parsedRest as unknown as DrawDBDiagramImport;
 
       // KEEP THE CURRENT DIALECT. DBML does not name one — `ParsedDbmlDiagram`
       // has no `database` key at all — and a clear-mode `importDiagram` with no
@@ -108,7 +113,13 @@ export class ImportDBMLTool {
       // with `enum` blocks imported onto a MySQL (or `generic`) diagram keeps its
       // tables and loses its enums. Silently switching somebody's dialect would
       // be a worse surprise than the drop, so the remedy is stated instead.
+      //
+      // THE PARSE'S OWN WARNINGS COME FIRST, because they name losses that
+      // happened BEFORE the payload existed — a `<>` ref, a composite foreign key
+      // or an unresolvable endpoint that `fromDBML` skipped — and are therefore
+      // invisible to everything downstream, `droppedRelationships` included.
       const warnings = [
+        ...parseWarnings,
         ...describeDroppedRelationships(result.droppedRelationships),
         ...describeResolvedAway(
           "enum",

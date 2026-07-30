@@ -4,9 +4,14 @@
 // golden-files the full SQL/DBML matrix against a running stack. These cover
 // the things a unit test can catch faster than a Docker build — the dispatch
 // table, the documented `generic` -> "" contract, one golden export per
-// format, and that a DBML round-trip survives the move.
+// format, and the DBML round trip.
+//
+// The round trip is the one that earns its keep twice over, so it gets its own
+// describe near the bottom: the codecs' two halves were each pinned by a test of
+// their own and three importer defects still survived, because nothing asserted
+// that a diagram is a FIXED POINT of export -> import.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   DB,
@@ -440,6 +445,38 @@ describe("toDBML", () => {
     expect(dbml).toContain("posts.author_id > users.email [ delete: set null, update: no action ]");
     expect(dbml).not.toContain("fk_posts_author_id_users");
   });
+
+  it("OMITS a check containing a backtick, keeping the document parseable", () => {
+    // DBML has no escape for a backtick inside a backtick-quoted expression, so
+    // `` check: `\`price\` > 0` `` does not lose one column's constraint — the
+    // stray delimiter ends the expression mid-token and `@dbml/parse` rejects the
+    // WHOLE DOCUMENT ("Expect a comma ','"), tables and refs included. Reachable:
+    // `check` is free text in the GUI field editor and a plain `z.string()` in
+    // `add_table`/`add_field`, and backtick-quoted identifiers are idiomatic MySQL.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const diagram = canonicalDiagram();
+      diagram.tables[0]!.fields[0]!.check = "`id` > 0";
+      diagram.tables[0]!.fields[1]!.check = "email <> ''";
+
+      const dbml = toDBML(diagram);
+
+      // The unrepresentable one is gone; the representable one is untouched.
+      expect(dbml).not.toContain("`id` > 0");
+      expect(dbml).toContain("check: `email <> ''`");
+      // THE ASSERTION THAT MATTERS: the document still round-trips.
+      expect(() => fromDBML(dbml)).not.toThrow();
+      expect(fromDBML(dbml).tables[0]!.fields.map((f) => [f.name, f.check])).toEqual([
+        ["id", ""],
+        ["email", "email <> ''"],
+      ]);
+      // Dropped, but not in silence — same channel as the dangling-relationship
+      // diagnostics in this codec.
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("backtick"));
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });
 
 describe("fromDBML", () => {
@@ -452,7 +489,8 @@ describe("fromDBML", () => {
 
       Table users {
         id int [pk, increment]
-        email varchar [not null, note: 'login']
+        email varchar(255) [not null, unique, note: 'login']
+        balance decimal(10,2)
 
         indexes {
           (email) [name: 'users_email_idx', unique]
@@ -478,6 +516,7 @@ describe("fromDBML", () => {
     expect(users.fields.map((f) => [f.name, f.type, f.primary, f.increment, f.notNull])).toEqual([
       ["id", "INT", true, true, false],
       ["email", "VARCHAR", false, false, true],
+      ["balance", "DECIMAL", false, false, false],
     ]);
     expect(users.indices).toEqual([
       { id: 0, fields: ["email"], name: "users_email_idx", unique: true },
@@ -493,10 +532,294 @@ describe("fromDBML", () => {
     expect(rel.cardinality).toBe("many_to_one");
     expect(rel.startTableId).toBe(parsed.tables[1]!.id);
     expect(rel.endTableId).toBe(parsed.tables[0]!.id);
-    // QUIRK PRESERVED: the importer assigns `onDelete` to updateConstraint and
-    // `onUpdate` to deleteConstraint (swapped upstream).
-    expect(rel.updateConstraint).toBe("Cascade");
-    expect(rel.deleteConstraint).toBe("No action");
+    // `delete:` lands on deleteConstraint. Upstream drawdb crosses the two
+    // (see the divergence note in codecs/dbml/import.ts) — this test used to
+    // pin the swap, and pinning it is what let it survive.
+    expect(rel.deleteConstraint).toBe("Cascade");
+    expect(rel.updateConstraint).toBe("No action");
+  });
+
+  it("keeps the type name and its arguments apart", () => {
+    // `@dbml/core` reports `type_name` WITH the arguments folded in
+    // ("varchar(255)"). The domain model wants them split, because `type` is a
+    // KEY into `dbToTypes` and into the GUI's type dropdown: a field typed
+    // "VARCHAR(255)" matches neither.
+    const parsed = fromDBML(`
+      enum user_role {
+        admin
+        user
+      }
+
+      Table users {
+        id integer [pk]
+        email varchar(255)
+        balance decimal(10,2)
+        bio text
+        role user_role
+      }
+    `);
+
+    expect(parsed.tables[0]!.fields.map((f) => [f.name, f.type, f.size])).toEqual([
+      ["id", "INTEGER", undefined],
+      // A single integer argument becomes a NUMBER, as `defaultSize` and the
+      // JSON import path have it...
+      ["email", "VARCHAR", 255],
+      // ...and a precision pair stays the "L,S" STRING the GUI's precision
+      // input and importSQL both produce.
+      ["balance", "DECIMAL", "10,2"],
+      ["bio", "TEXT", undefined],
+      // A user-defined enum/composite type is only uppercased — the dropdown
+      // lists such names uppercased, so this is the matchable form.
+      ["role", "USER_ROLE", undefined],
+    ]);
+    // No `size` KEY at all where the source named no arguments (not `""`, not
+    // `null`). Nothing back-fills it on this path — `withTypeDefaults` runs from
+    // `applyAddField`/`applyUpdateField`, never from the `importDiagram` op a
+    // DBML import commits through — so the absent key is the whole record of
+    // "the source stated no arguments".
+    expect(parsed.tables[0]!.fields[3]).not.toHaveProperty("size");
+  });
+
+  it("reads `unique` off the column, not off `pk`", () => {
+    const parsed = fromDBML(`
+      Table users {
+        id integer [pk, increment, not null]
+        email varchar(255) [not null, unique]
+
+        indexes {
+          (email) [name: 'idx_users_email', unique]
+        }
+      }
+    `);
+
+    // Upstream inferred `unique` from `pk`, which both invented a redundant
+    // UNIQUE on the primary key and dropped the one the DBML stated — a round
+    // trip walked the flag from `email` onto `id`.
+    expect(parsed.tables[0]!.fields.map((f) => [f.name, f.primary, f.unique])).toEqual([
+      ["id", true, false],
+      ["email", false, true],
+    ]);
+    // The column-level flag and the table-level unique index are independent;
+    // the index does not absorb the column's own setting.
+    expect(parsed.tables[0]!.indices).toEqual([
+      { id: 0, fields: ["email"], name: "idx_users_email", unique: true },
+    ]);
+  });
+
+  it("stringifies a numeric default instead of committing a number", () => {
+    // `@dbml/parse` runs a numeric literal through `Number.parseFloat`, so
+    // `dbdefault.value` is a JS NUMBER. `fieldSchema.default` is `z.string()`
+    // and the backend validates every commit against it, so an uncoerced `0`
+    // rejected the WHOLE import — and our own exporter writes exactly this DBML
+    // for an INT column, which made export_dbml -> import_dbml a hard failure.
+    const parsed = fromDBML(`
+      Table t {
+        n integer [default: 0]
+        f float [default: 1.5]
+        neg integer [default: -3]
+        s varchar(20) [default: 'active']
+        b boolean [default: true]
+        fn timestamp [default: \`now()\`]
+        none integer
+      }
+    `);
+
+    expect(parsed.tables[0]!.fields.map((f) => [f.name, f.default])).toEqual([
+      // A STRING "0", not the number 0 and not "" — `??` kept the number and
+      // `||` would have dropped a falsy-but-real default.
+      ["n", "0"],
+      ["f", "1.5"],
+      ["neg", "-3"],
+      ["s", "active"],
+      ["b", "true"],
+      ["fn", "now()"],
+      // An absent default is "", never "undefined".
+      ["none", ""],
+    ]);
+    for (const field of parsed.tables[0]!.fields) {
+      expect(typeof field.default).toBe("string");
+    }
+  });
+
+  it("carries a column CHECK through, AND-ing several", () => {
+    const parsed = fromDBML(`
+      Table t {
+        n integer [check: \`n > 0\`]
+        m integer [check: \`m = 0 OR m > 10\`, check: \`m < 100\`]
+        none integer
+      }
+    `);
+
+    expect(parsed.tables[0]!.fields.map((f) => [f.name, f.check])).toEqual([
+      ["n", "n > 0"],
+      // Parenthesised: AND-ing bare would rebind `m = 0 OR m > 10` around the
+      // second expression.
+      ["m", "(m = 0 OR m > 10) AND (m < 100)"],
+      ["none", ""],
+    ]);
+  });
+
+  it("accepts a referential action in any case the parser does", () => {
+    // `@dbml/parse` validates the action case-INSENSITIVELY and stores the token
+    // VERBATIM, so third-party DBML reaches this importer as written. Without the
+    // lower-casing, "CASCADE" fails `referentialConstraintSchema` and rejects the
+    // whole import.
+    const parsed = fromDBML(`
+      Table a {
+        id integer [pk]
+      }
+      Table b {
+        aid integer
+      }
+      Ref: b.aid > a.id [delete: CASCADE, update: Set Null]
+    `);
+
+    expect(parsed.relationships[0]!.deleteConstraint).toBe("Cascade");
+    expect(parsed.relationships[0]!.updateConstraint).toBe("Set null");
+  });
+
+  it("numbers each table's indexes from its OWN zero", () => {
+    // `@dbml/parse` numbers indexes from 1 across the WHOLE DOCUMENT, so `id - 1`
+    // (what this used to store) gave the second table `[2, 3]`. drawdb addresses
+    // an index by array slot — `TableInfo.jsx` passes `iid={k}`, `IndexDetails.jsx`
+    // matches `index.id === iid`, the add button mints `id: indices.length` — so
+    // those indexes were uneditable, undeletable and collided with new ones. TWO
+    // tables with indexes is the minimum that shows it; the older fixtures give
+    // only one table any.
+    const parsed = fromDBML(`
+      Table a {
+        x integer
+        y integer
+
+        indexes {
+          (x) [name: 'a_x']
+          (y) [name: 'a_y']
+        }
+      }
+
+      Table b {
+        x integer
+        y integer
+
+        indexes {
+          (x) [name: 'b_x']
+          (y) [name: 'b_y', unique]
+        }
+      }
+    `);
+
+    expect(parsed.tables[0]!.indices).toEqual([
+      { id: 0, fields: ["x"], name: "a_x", unique: false },
+      { id: 1, fields: ["y"], name: "a_y", unique: false },
+    ]);
+    // The second table restarts at 0 — the ids used to be 2 and 3 here.
+    expect(parsed.tables[1]!.indices).toEqual([
+      { id: 0, fields: ["x"], name: "b_x", unique: false },
+      { id: 1, fields: ["y"], name: "b_y", unique: true },
+    ]);
+    // The invariant itself, stated the way the GUI depends on it.
+    for (const table of parsed.tables) {
+      expect(table.indices.map((i) => i.id)).toEqual(table.indices.map((_, k) => k));
+    }
+  });
+
+  it("skips a many-to-many ref, keeps the rest of the diagram, and WARNS", () => {
+    // `<>` arrives as `*`-`*` and drawdb has no cardinality for it (it draws a
+    // many-to-many as two FKs onto a junction table). Emitting a relationship
+    // with no `cardinality` failed `relationshipSchema` and so lost the WHOLE
+    // import, tables included.
+    const parsed = fromDBML(`
+      Table a {
+        id integer [pk]
+      }
+      Table b {
+        id integer [pk]
+        aid integer
+        bid integer
+      }
+      Ref: b.aid <> a.id
+      Ref: b.bid > a.id [delete: cascade]
+    `);
+
+    expect(parsed.tables.map((t) => t.name)).toEqual(["a", "b"]);
+    expect(parsed.relationships.map((r) => r.cardinality)).toEqual(["many_to_one"]);
+    // Not silently: a dropped foreign key is indistinguishable from one the file
+    // never had, so `import_dbml` surfaces this through the same `warnings` array
+    // `describeDroppedRelationships` feeds.
+    expect(parsed.warnings).toHaveLength(1);
+    expect(parsed.warnings[0]).toContain("1 relationship(s) were not imported");
+    expect(parsed.warnings[0]).toContain("many-to-many");
+    // Named by ENDPOINT, because a DBML ref is usually unnamed.
+    expect(parsed.warnings[0]).toContain("b.aid -> a.id");
+  });
+
+  it("skips a COMPOSITE foreign key and warns, rather than keeping its first column", () => {
+    // `relationshipSchema` joins one column to one column (`startFieldId` and
+    // `endFieldId` are single strings), so `(a, b) > (c, d)` has no representation.
+    // Reading `fieldNames[0]` — what this used to do — committed a DIFFERENT
+    // constraint under the source's name, one that permits rows the composite
+    // forbade, and re-exported it as if the file had said so.
+    const parsed = fromDBML(`
+      Table parent {
+        a integer
+        b integer
+
+        indexes {
+          (a, b) [pk]
+        }
+      }
+
+      Table child {
+        pa integer
+        pb integer
+        solo integer
+      }
+
+      Ref: child.(pa, pb) > parent.(a, b)
+      Ref: child.solo > parent.a
+    `);
+
+    // The single-column ref beside it still imports.
+    expect(parsed.relationships.map((r) => r.name)).toEqual(["fk_child_solo_parent"]);
+    expect(parsed.warnings).toHaveLength(1);
+    expect(parsed.warnings[0]).toContain("composite (multi-column) foreign key");
+    // The full column lists, because "only the first was kept" is the defect.
+    expect(parsed.warnings[0]).toContain("child.(pa, pb) -> parent.(a, b)");
+  });
+
+  it("warns about an endpoint it cannot resolve", () => {
+    // `@dbml/parse` refuses a genuinely dangling ref itself, so this branch fires
+    // only where the importer's own matching diverges from the parser's: the
+    // `find`s compare an UNQUALIFIED table name, which cannot tell two same-named
+    // tables in different schemas apart. Pre-existing behaviour (the ref was
+    // dropped); the report is new.
+    const parsed = fromDBML(`
+      Table s1.a {
+        id integer [pk]
+      }
+      Table s2.a {
+        zid integer [pk]
+      }
+      Ref: s1.a.id > s2.a.zid
+    `);
+
+    expect(parsed.relationships).toEqual([]);
+    expect(parsed.warnings).toHaveLength(1);
+    expect(parsed.warnings[0]).toContain("names no table and column this document defines");
+  });
+
+  it("says nothing when every ref imported", () => {
+    expect(
+      fromDBML(`
+        Table a {
+          id integer [pk]
+        }
+        Table b {
+          aid integer
+        }
+        Ref: b.aid > a.id
+      `).warnings,
+    ).toEqual([]);
   });
 
   it("survives a toDBML -> fromDBML round trip", () => {
@@ -510,6 +833,387 @@ describe("fromDBML", () => {
 
   it("throws on invalid DBML (the GUI turns this into a toast)", () => {
     expect(() => fromDBML("Table {")).toThrow();
+  });
+});
+
+// The property that would have caught all three importer defects fixed above
+// (swapped referential actions, `VARCHAR(200)` as a type, `unique` inferred from
+// `pk`). Every one of them passed a half-by-half test: the exporter's golden
+// files were correct, and the parse test pinned the importer's own output — bug
+// included. What no test said is that the two halves must COMPOSE. A diagram is
+// supposed to be a FIXED POINT of export -> import, and each of the three broke
+// that; the swap was the nastiest, because it is an involution and so looked
+// correct again after any EVEN number of trips.
+//
+// WHAT A FIXED POINT CANNOT SEE is a loss that is SYMMETRIC — `check` was dropped
+// by both halves, so the trip was perfectly stable and perfectly lossy. That one
+// is held by the explicit `f.check` comparison in the "preserves every field's…"
+// test below, not by the fixed point; a codec change that reintroduces symmetric
+// data loss must be caught there.
+describe("toDBML -> fromDBML round-trip stability", () => {
+  /**
+   * Exercises everything the round trip can lose: a sized type, a precision
+   * pair, an unsized type, an enum-valued column, a column-level `unique`
+   * alongside a unique INDEX, a pk/increment column, a NUMERIC / STRING /
+   * BOOLEAN default, a CHECK expression, a field comment, a table comment, and a
+   * relationship whose two referential actions DIFFER (a symmetric pair survives
+   * a swap unnoticed).
+   *
+   * The three defaults are here because the parser types them differently and
+   * only one of them was ever exercised: a numeric literal comes back as a JS
+   * NUMBER, which `fieldSchema.default` (`z.string()`) refuses — so a diagram
+   * with `default: 0` failed its own re-import outright.
+   *
+   * THE RELATIONSHIP NAME IS `fk_posts_author_id_users` ON PURPOSE, and the fixed
+   * point below DEPENDS on it: `fromDBML` discards whatever `Ref` name the source
+   * carried and re-synthesises `fk_<startTable>_<startField>_<endTable>`
+   * unconditionally, so a fixture naming its relationship anything else would
+   * fail trip 1. That is a real first-trip normalisation, NOT something this
+   * fixture proves absent — see "re-synthesises the relationship name once" below,
+   * which pins it with a differently-named relationship.
+   */
+  function roundTripDiagram(): CodecDiagram & HasEnums & HasRelationships {
+    return {
+      database: DB.POSTGRES,
+      tables: [
+        {
+          id: "t1",
+          name: "users",
+          comment: "app users",
+          color: "#175e7a",
+          indices: [{ name: "idx_users_email", fields: ["email"], unique: true }],
+          fields: [
+            {
+              id: "f1",
+              name: "id",
+              type: "INTEGER",
+              default: "",
+              check: "",
+              comment: "",
+              primary: true,
+              unique: false,
+              notNull: true,
+              increment: true,
+            },
+            {
+              id: "f2",
+              name: "email",
+              type: "VARCHAR",
+              size: 255,
+              default: "",
+              check: "",
+              comment: "login",
+              primary: false,
+              unique: true,
+              notNull: true,
+              increment: false,
+            },
+            {
+              id: "f8",
+              name: "hits",
+              type: "INTEGER",
+              // Numeric literal AND a check, on the one column: the exporter
+              // writes `default: 0` bare, and the parser hands the value back as
+              // a number.
+              default: "0",
+              check: "hits >= 0",
+              comment: "",
+              primary: false,
+              unique: false,
+              notNull: false,
+              increment: false,
+            },
+            {
+              id: "f9",
+              name: "status",
+              type: "VARCHAR",
+              size: 20,
+              // Quoted on export (VARCHAR `hasQuotes`), unquoted in the domain.
+              default: "active",
+              check: "",
+              comment: "",
+              primary: false,
+              unique: false,
+              notNull: false,
+              increment: false,
+            },
+            {
+              id: "f10",
+              name: "active",
+              type: "BOOLEAN",
+              // LOWER-CASE on purpose; see the normalisation test below.
+              default: "true",
+              check: "",
+              comment: "",
+              primary: false,
+              unique: false,
+              notNull: false,
+              increment: false,
+            },
+            {
+              id: "f3",
+              name: "balance",
+              type: "DECIMAL",
+              size: "10,2",
+              default: "",
+              check: "",
+              comment: "",
+              primary: false,
+              unique: false,
+              notNull: false,
+              increment: false,
+            },
+            {
+              id: "f4",
+              name: "bio",
+              type: "TEXT",
+              default: "",
+              check: "",
+              comment: "",
+              primary: false,
+              unique: false,
+              notNull: false,
+              increment: false,
+            },
+            {
+              id: "f5",
+              name: "role",
+              type: "USER_ROLE",
+              default: "",
+              check: "",
+              comment: "",
+              primary: false,
+              unique: false,
+              notNull: false,
+              increment: false,
+            },
+          ],
+        },
+        {
+          id: "t2",
+          name: "posts",
+          comment: "",
+          color: "#175e7a",
+          indices: [],
+          fields: [
+            {
+              id: "f6",
+              name: "id",
+              type: "INTEGER",
+              default: "",
+              check: "",
+              comment: "",
+              primary: true,
+              unique: false,
+              notNull: true,
+              increment: true,
+            },
+            {
+              id: "f7",
+              name: "author_id",
+              type: "INTEGER",
+              default: "",
+              check: "",
+              comment: "",
+              primary: false,
+              unique: false,
+              notNull: false,
+              increment: false,
+            },
+          ],
+        },
+      ],
+      relationships: [
+        {
+          id: "r1",
+          name: "fk_posts_author_id_users",
+          startTableId: "t2",
+          startFieldId: "f7",
+          endTableId: "t1",
+          endFieldId: "f1",
+          cardinality: "many_to_one",
+          updateConstraint: "Restrict",
+          deleteConstraint: "Set null",
+        },
+      ],
+      enums: [{ name: "user_role", values: ["admin", "user"] }],
+    };
+  }
+
+  /**
+   * One trip: `state -> DBML -> state`, back in the shape `toDBML` takes.
+   *
+   * The dialect is carried over by the caller because DBML does not name one —
+   * exactly what `import_dbml` does with the state's own `database`.
+   */
+  function reimport(diagram: CodecDiagram & HasEnums): CodecDiagram & HasEnums {
+    const parsed = fromDBML(toDBML(diagram));
+    return {
+      database: diagram.database,
+      tables: parsed.tables,
+      relationships: parsed.relationships,
+      enums: parsed.enums,
+    };
+  }
+
+  it("is a fixed point: re-exporting a re-imported diagram is byte-identical", () => {
+    const diagram = roundTripDiagram();
+    const first = toDBML(diagram);
+
+    expect(toDBML(reimport(diagram))).toBe(first);
+    // ...and it stays one. An involution (the constraint swap) only shows up on
+    // an ODD trip, so both parities are asserted.
+    expect(toDBML(reimport(reimport(diagram)))).toBe(first);
+  });
+
+  it("preserves every field's type, size, flags, default, check and comment", () => {
+    const diagram = roundTripDiagram();
+    const shape = (d: CodecDiagram): unknown[] =>
+      d.tables.flatMap((t) =>
+        t.fields.map((f) => [
+          t.name,
+          t.comment,
+          f.name,
+          f.type,
+          f.size,
+          f.primary,
+          f.unique,
+          f.notNull,
+          f.increment,
+          f.default,
+          f.check,
+          f.comment,
+        ]),
+      );
+
+    expect(shape(reimport(diagram))).toEqual(shape(diagram));
+    // Spelled out for the three the review found, so a failure names the value.
+    const reimported = reimport(diagram).tables[0]!;
+    expect(reimported.comment).toBe("app users");
+    expect(reimported.fields.find((f) => f.name === "hits")).toMatchObject({
+      // A STRING, not the number the parser hands back.
+      default: "0",
+      check: "hits >= 0",
+    });
+    expect(reimported.fields.find((f) => f.name === "email")!.comment).toBe("login");
+    // Spelled out for the two the defects moved, so a failure names the flag
+    // rather than a diff of the whole table.
+    const users = reimport(diagram).tables[0]!;
+    expect(users.fields[0]).toMatchObject({ name: "id", primary: true, unique: false });
+    expect(users.fields[1]).toMatchObject({
+      name: "email",
+      type: "VARCHAR",
+      size: 255,
+      unique: true,
+    });
+    expect(users.indices).toEqual([
+      { id: 0, fields: ["email"], name: "idx_users_email", unique: true },
+    ]);
+  });
+
+  it("preserves the referential actions rather than inverting them", () => {
+    const rel = reimport(roundTripDiagram()).relationships![0]!;
+
+    expect(rel.deleteConstraint).toBe("Set null");
+    expect(rel.updateConstraint).toBe("Restrict");
+    // The user-visible consequence: the DDL generated AFTER a round trip must
+    // still say what the diagram said. This is the assertion that fails when
+    // the two keys are crossed.
+    expect(exportSQL(reimport(roundTripDiagram()))).toContain(
+      "ON UPDATE RESTRICT ON DELETE SET NULL",
+    );
+  });
+
+  // ----- the first-trip normalisations, each pinned as a ONE-WAY change --------
+  //
+  // The fixed point above starts at trip 2 for anything in this group: importing
+  // THIRD-PARTY DBML rewrites it once, and every trip after that is identical.
+  // The fixture above avoids all four (its boolean is already lower-case, its
+  // relationship already carries the synthesised name, it declares one check per
+  // column and every size it states is one the dialect renders), which is exactly
+  // why each needs its own test — a fixture that has pre-adopted the importer's
+  // conventions cannot show them.
+
+  // `@dbml/parse` lower-cases a boolean literal, so third-party DBML written
+  // `default: TRUE` re-exports as `default: true`. It is schema-valid, means the
+  // same thing to every dialect drawdb targets, and is a FIXED POINT from the
+  // second trip on; normalising it would mean this importer inventing a casing
+  // rule for one literal kind and nothing else. Documented here rather than
+  // left for someone to rediscover as a flaky golden file.
+  it("lower-cases a boolean default once, then holds it", () => {
+    const source = `Table t [headercolor: #175e7a] {\n\tactive boolean [ default: TRUE ]\n}\n\n`;
+    const once = toDBML({ database: DB.POSTGRES, tables: fromDBML(source).tables, enums: [] });
+
+    expect(once).toContain("default: true");
+    expect(once).not.toBe(source);
+    expect(toDBML({ database: DB.POSTGRES, tables: fromDBML(once).tables, enums: [] })).toBe(once);
+  });
+
+  // The relationship NAME is not carried over: `fromDBML` overwrites it with
+  // `fk_<startTable>_<startField>_<endTable>` whatever the source said, even
+  // though `toDBML` writes the name out and the parser reports it (`ref.name`).
+  // A drawdb relationship name is a label, not an identifier — nothing addresses
+  // a relationship by it — so this is cosmetic where the constraint swap was not;
+  // it is pinned because the round-trip fixture cannot show it (see the note on
+  // `roundTripDiagram`).
+  it("re-synthesises the relationship name once, then holds it", () => {
+    const source =
+      "Table a [headercolor: #175e7a] {\n\tid integer [ pk ]\n}\n\n" +
+      "Table b [headercolor: #175e7a] {\n\taid integer\n}\n\n" +
+      "Ref authorship {\n\tb.aid > a.id [ delete: cascade, update: no action ]\n}";
+    const trip = (src: string): string => {
+      const parsed = fromDBML(src);
+      return toDBML({
+        database: DB.POSTGRES,
+        tables: parsed.tables,
+        relationships: parsed.relationships,
+        enums: [],
+      });
+    };
+    const once = trip(source);
+
+    expect(once).toContain("Ref fk_b_aid_a {");
+    expect(once).not.toContain("authorship");
+    expect(once).not.toBe(source);
+    expect(trip(once)).toBe(once);
+  });
+
+  // Several column-level `check:` settings collapse into ONE AND-ed expression,
+  // because a drawdb field holds a single raw expression (every SQL generator
+  // emits it as `CHECK(${field.check})`). Parenthesised so the join cannot rebind
+  // through operator precedence.
+  it("collapses several column checks into one AND-ed expression, then holds it", () => {
+    const source =
+      "Table t [headercolor: #175e7a] {\n" +
+      "\tm integer [ check: `m = 0 OR m > 10`, check: `m < 100` ]\n}";
+    const trip = (src: string): string =>
+      toDBML({ database: DB.POSTGRES, tables: fromDBML(src).tables, enums: [] });
+    const once = trip(source);
+
+    expect(once).toContain("check: `(m = 0 OR m > 10) AND (m < 100)`");
+    expect(once).not.toBe(source);
+    expect(trip(once)).toBe(once);
+  });
+
+  // A size the TARGET dialect does not consider sized is parsed, stored and then
+  // dropped on the way out: `fromDBML` is dialect-blind (it keeps whatever the
+  // source parenthesised, deliberately — see `splitColumnType`) while `fieldSize`
+  // gates on the datatype's `isSized`/`hasPrecision`. So MySQL-flavoured
+  // `integer(11)` loses its display width when the diagram is PostgreSQL. Keeping
+  // the size in the STATE is the right half to preserve: it is what a later
+  // `set_database` to a dialect that does render it would need.
+  it("drops a size the dialect does not render, once, then holds it", () => {
+    const source = "Table t [headercolor: #175e7a] {\n\tn integer(11)\n}";
+    const trip = (src: string): string =>
+      toDBML({ database: DB.POSTGRES, tables: fromDBML(src).tables, enums: [] });
+    const once = trip(source);
+
+    // Parsed and kept in the domain object...
+    expect(fromDBML(source).tables[0]!.fields[0]).toMatchObject({ type: "INTEGER", size: 11 });
+    // ...but PostgreSQL's INTEGER is not sized, so the re-export has no `(11)`.
+    expect(once).toContain("\tn integer\n");
+    expect(once).not.toBe(source);
+    expect(trip(once)).toBe(once);
   });
 });
 

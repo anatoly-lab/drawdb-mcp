@@ -47,12 +47,19 @@ export class ExportDiagramTool {
         success: true,
         message: "Diagram exported successfully",
         json,
+        // One count per collection the `json` above carries, so the summary can
+        // be trusted as a table of contents for it. `enums`/`types` were the two
+        // that were missing, which made an export look empty of the PostgreSQL
+        // entities it was in fact carrying. Same key names as `get_diagram`'s
+        // summary.
         summary: {
           database: diagram.database,
           tableCount: diagram.tables?.length || 0,
           relationshipCount: diagram.relationships?.length || 0,
           noteCount: diagram.notes?.length || 0,
           areaCount: diagram.areas?.length || 0,
+          enumCount: diagram.enums?.length || 0,
+          typeCount: diagram.types?.length || 0,
         },
       };
     } catch (error) {

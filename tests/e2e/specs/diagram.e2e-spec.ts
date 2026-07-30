@@ -14,6 +14,7 @@ interface ToolResult {
     areaCount?: number;
     noteCount?: number;
     enumCount?: number;
+    typeCount?: number;
     database?: string;
   };
   sql?: string;
@@ -134,6 +135,26 @@ describe("Diagram", () => {
       const parsed = JSON.parse(exported.json as string) as Record<string, unknown>;
       expect(parsed).toHaveProperty("tables");
       expect(parsed).toHaveProperty("relationships");
+    });
+
+    it("export_diagram summarises every collection its JSON carries", () => {
+      // The summary is a table of contents for `json`, so a collection that is
+      // in the payload but not in the counts is a hole: `enums`/`types` were
+      // missing, which made a PostgreSQL export look empty of both.
+      callTool("set_database", { database: "postgresql" });
+      callTool("add_enum", { name: "user_role", values: ["admin", "user"] });
+      callTool("add_type", { name: "address", fields: [{ name: "city", type: "VARCHAR" }] });
+
+      const exported = callTool("export_diagram", { formatted: false }) as ToolResult;
+      const payload = JSON.parse(exported.json as string) as {
+        enums: unknown[];
+        types: unknown[];
+      };
+
+      expect(exported.summary?.enumCount).toBe(payload.enums.length);
+      expect(exported.summary?.typeCount).toBe(payload.types.length);
+      expect(exported.summary?.enumCount).toBe(1);
+      expect(exported.summary?.typeCount).toBe(1);
     });
 
     it("round-trips export -> import -> export to the same JSON", () => {

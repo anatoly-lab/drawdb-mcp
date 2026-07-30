@@ -4,11 +4,15 @@
 // layer an op whose payload the caller wrote, so the interesting behaviour lives
 // in the reducer (covered in diagram-core) or in the commit invariant (covered
 // in ../diagram-state/). This one has a decision of its own: `fromDBML` returns
-// `{ tables, enums, relationships }` and NO `database` key
+// `{ tables, enums, relationships, warnings }` and NO `database` key
 // (`ParsedDbmlDiagram`), while a clear-mode `importDiagram` with no `database`
 // falls back to `DB.GENERIC` — so left alone, importing DBML would silently
 // re-dialect the diagram, and (since the import now resolves enums/types
 // against the target dialect) drop every `enum` block the file declared.
+//
+// The second decision is the `warnings` relay: the parse's own report has to
+// reach the caller, and must NOT reach the op payload. Both halves are covered
+// below.
 //
 // The tool is constructed by hand with a fake client and a stub MCP context —
 // the same "no Nest container" trade the rest of the suite makes (see
@@ -141,6 +145,71 @@ describe("import_dbml: dialect preservation", () => {
     const state = h.service.getState();
     expect(state.tables.map((t) => t.name)).toEqual(["users", "posts"]);
     expect(state.relationships).toHaveLength(1);
+  });
+});
+
+// A ref the domain cannot express is skipped by `fromDBML` BEFORE the op payload
+// exists, so nothing downstream (`droppedRelationships` included) can see it.
+// Silence here is the exact failure mode ../../src/mcp/primitives/essential/tools/
+// import-warnings.ts is written against: an import that quietly lost every
+// foreign key looks like one that had none.
+const DBML_WITH_UNIMPORTABLE_REFS = `
+Table users {
+  id integer [pk]
+  handle varchar(40) [unique]
+}
+
+Table tags {
+  a integer
+  b integer
+
+  indexes {
+    (a, b) [pk]
+  }
+}
+
+Table posts {
+  id integer [pk]
+  author_id integer
+  ta integer
+  tb integer
+}
+
+Ref: posts.author_id > users.id
+Ref: posts.ta <> users.handle
+Ref: posts.(ta, tb) > tags.(a, b)
+`;
+
+describe("import_dbml: the parse's own warnings", () => {
+  it("relays the refs `fromDBML` could not store", async () => {
+    const result = (await h.tool.importDBML(
+      { dbml: DBML_WITH_UNIMPORTABLE_REFS, clearCurrent: true },
+      context,
+    )) as ImportResult;
+
+    // The importable ref landed; the other two are reported, not invented.
+    expect(result.imported.relationshipCount).toBe(1);
+    expect(result.warnings).toHaveLength(2);
+    expect(result.warnings?.[0]).toMatch(/many-to-many/);
+    expect(result.warnings?.[1]).toMatch(/composite \(multi-column\) foreign key/);
+    // Same sentence shape as `describeDroppedRelationships`, because both end up
+    // in this one array.
+    for (const warning of result.warnings ?? []) {
+      expect(warning).toMatch(/^\d+ relationship\(s\) were not imported because /);
+    }
+  });
+
+  it("does NOT store `warnings` as diagram data", async () => {
+    await h.tool.importDBML({ dbml: DBML_WITH_UNIMPORTABLE_REFS, clearCurrent: true }, context);
+
+    // `diagramImportSchema` is a `looseObject`, so an un-destructured `warnings`
+    // would ride into the op payload — and from there into the pushed document.
+    const state = h.service.getState() as unknown as Record<string, unknown>;
+    expect(state["warnings"]).toBeUndefined();
+    expect(h.client.pushes[0]?.params).toEqual({
+      diagram: h.service.getState(),
+      clearCurrent: true,
+    });
   });
 });
 
