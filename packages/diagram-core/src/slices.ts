@@ -17,10 +17,19 @@
 //   applyAdd/Update/DeleteRelationship   relationships
 //   applyAdd/Update/DeleteArea           areas
 //   applyAdd/Update/DeleteNote           notes
-//   applyAdd/Update/DeleteEnum           enums
-//   applyAdd/Update/DeleteType           types
-//   applySetDatabase         database
+//   applyAddEnum             enums + database?  (capability gate)
+//   applyUpdate/DeleteEnum   enums
+//   applyAddType             types + database?  (capability gate)
+//   applyUpdate/DeleteType   types
+//   applySetDatabase         database + enums?/types?  (capability gate)
 //   applyImportDiagram       the whole DiagramState (it writes every slice)
+//
+// THE `?` SLICES ARE OPTIONAL MEMBERS (`Partial<...>`), not a typo. The three
+// capability-gated functions can only judge what the caller has actually stated:
+// the GUI shards its state across React contexts and calls them with `{ enums }`
+// or `{ types }` alone, so "no database in the slice" means "no opinion" and
+// keeps the pre-gate behaviour. A whole `DiagramState` always states everything
+// and is always gated. See ./apply/enums.ts for the full rationale.
 //
 // Being GENERIC (`<S extends TablesSlice>` rather than `(state: TablesSlice)`)
 // keeps `applyOp` unchanged: a full `DiagramState` satisfies every slice

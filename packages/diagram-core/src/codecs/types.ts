@@ -1,18 +1,16 @@
 // The (deliberately loose) diagram shape the SQL/DBML codecs read.
 //
 // WHY NOT `DiagramState`: the codecs are fed by three different callers with
-// three different shapes and this chunk is a MOVE, not a rewrite:
+// three different shapes:
 //   - the GUI export menu   -> `{ tables, references, types, database, enums }`
 //   - the remote-control    -> `{ database, tables, relationships, enums, types }`
 //   - the DBML side panel   -> `{ tables, enums, relationships }` (no database)
 // so `references`/`relationships` are both optional and `database` may be
-// absent. Every dialect reads exactly the key it always read, and only ONE of
-// them falls back: `toPostgres` reads `references || relationships`. Every
-// other generator — SQLite, MySQL, MariaDB, MSSQL, Oracle — reaches for
-// `references` alone (SQLite via `getInlineFK` in ./sql/shared.ts), which is
-// why `export_sql` for those five has never worked over the remote control:
-// that caller sends `relationships`. Preserved as-is; fixing it is not this
-// chunk.
+// absent. `exportSQL` reconciles the two relationship keys ONCE, before it
+// dispatches, with `withForeignKeys` from ./sql/shared.ts — `references` wins
+// where a caller provides it (upstream `toPostgres`'s semantics), otherwise
+// `relationships` is used. That is why the individual generators can keep
+// reading `diagram.references` exactly as they were ported.
 
 import type { DrawDBDiagram } from "../schemas.js";
 
@@ -82,7 +80,7 @@ export interface CodecType {
 export interface CodecDiagram {
   database?: string | undefined;
   tables: CodecTable[];
-  /** The GUI export menu's name for the relationship list. */
+  /** The GUI export menu's name for the relationship list. Wins over `relationships` where present. */
   references?: CodecRelationship[] | undefined;
   /** The remote-control handler's name for the same list. */
   relationships?: CodecRelationship[] | undefined;
@@ -96,7 +94,14 @@ export interface CodecDiagram {
 // generators are stricter than that, and say so in their signature instead of
 // asserting with `!` in the body.
 
-/** Requires the GUI export menu's relationship key. */
+/**
+ * Requires the GUI export menu's relationship key.
+ *
+ * The four generators that ask for it (MySQL, MariaDB, MSSQL, Oracle) read
+ * `diagram.references` directly, as ported. Reaching them with a
+ * `relationships`-only diagram is a matter of normalising first —
+ * `withForeignKeys(diagram)`, which is what `exportSQL` does.
+ */
 export interface HasReferences {
   references: CodecRelationship[];
 }

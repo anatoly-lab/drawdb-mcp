@@ -132,6 +132,17 @@ export default function AreasContextProvider({ children }) {
         {
           action: Action.ADD,
           element: ObjectType.AREA,
+          // THE ENTITY THAT WAS CREATED, so REDO can re-add THIS area instead of
+          // a fresh default one. Entries used to carry no `data` at all, which
+          // left ControlPanel's redo calling `addArea(null)` — a brand new area
+          // at the current pan with a generated name, silently replacing
+          // whatever the user had renamed, moved, resized or recoloured before
+          // undoing. Mirrors what ./DiagramContextProvider.jsx has always
+          // recorded for tables (`{ table, index }`); an area's `id` IS its
+          // index, so the entity alone carries both halves, and it is the shape
+          // this `addArea`'s `data` branch and the DELETE entries below already
+          // use.
+          data: createdArea,
           message: t("add_area"),
         },
       ]);

@@ -82,6 +82,9 @@ function parseJson(stdout: string): unknown {
     const cause = err instanceof Error ? err.message : String(err);
     throw new Error(
       `MCP inspector stdout was not valid JSON: ${cause}. Output: ${trimmed.slice(0, 500)}`,
+      {
+        cause: err,
+      },
     );
   }
 }

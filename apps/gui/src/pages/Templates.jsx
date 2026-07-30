@@ -1,14 +1,20 @@
 import { useEffect } from "react";
-import { Link } from "react-router-dom";
-import { Tabs, TabPane, Banner, Steps } from "@douyinfe/semi-ui";
+import { Link, useNavigate } from "react-router-dom";
+import { Tabs, TabPane, Banner, Steps, Toast } from "@douyinfe/semi-ui";
 import { IconDeleteStroked } from "@douyinfe/semi-icons";
 import { db } from "../data/db";
 import { useLiveQuery } from "dexie-react-hooks";
 import Thumbnail from "../components/Thumbnail";
+import {
+  TEMPLATE_INTENT_EDIT,
+  TEMPLATE_INTENT_FORK,
+  requestTemplateIntent,
+} from "../sync/templateIntent";
 import logo_light from "../assets/logo_light_160.png";
 import template_screenshot from "../assets/template_screenshot.png";
 
 export default function Templates() {
+  const navigate = useNavigate();
   const defaultTemplates = useLiveQuery(() => db.templates.where({ custom: 0 }).toArray());
 
   const customTemplates = useLiveQuery(() => db.templates.where({ custom: 1 }).toArray());
@@ -17,15 +23,36 @@ export default function Templates() {
     await db.templates.delete(id);
   };
 
-  const editTemplate = (id) => {
-    const newWindow = window.open("/", "_blank");
-    newWindow.name = "t " + id;
+  /**
+   * Open a template IN THIS TAB.
+   *
+   * Upstream opened a second tab and wrote `window.name` into it ("t <id>" to
+   * edit the template, "lt <id>" to fork it). Both halves of that are broken
+   * here: a second tab KICKS the editor that already holds the remote-control
+   * socket (close code 4005, terminal) and, worse, the new tab's handshake
+   * ADOPTS the backend's existing state — discarding the template it just
+   * seeded. The full reasoning, and why the intent is a sessionStorage note
+   * rather than router state, is in ../sync/templateIntent.js.
+   *
+   * Same-tab navigation means no second socket at all, and the editor performs
+   * the swap once it is synced — through the very same code File > New uses.
+   *
+   * English literals rather than `t(...)`: this page is not translated (see the
+   * headings below), and this one failure mode (no usable sessionStorage) must
+   * not be silent, because otherwise the tab navigates to an editor showing the
+   * wrong diagram with no explanation.
+   */
+  const openTemplate = (kind, id) => {
+    if (!requestTemplateIntent({ kind, templateId: id })) {
+      Toast.error("Could not open the template - this browser blocked session storage.");
+      return;
+    }
+    navigate("/");
   };
 
-  const forkTemplate = (id) => {
-    const newWindow = window.open("/", "_blank");
-    newWindow.name = "lt " + id;
-  };
+  const editTemplate = (id) => openTemplate(TEMPLATE_INTENT_EDIT, id);
+
+  const forkTemplate = (id) => openTemplate(TEMPLATE_INTENT_FORK, id);
 
   useEffect(() => {
     document.title = "Templates | drawDB";

@@ -8,8 +8,11 @@
 
 import { DB } from "../../constants.js";
 import { defaultTypes, typeMeta } from "../../data/datatypes.js";
-import type { CodecDiagram, CodecType, HasReferences, HasTypes, TypedField } from "../types.js";
-import { escapeQuotes, getInlineFK, parseDefault } from "./shared.js";
+// These "export a GENERIC diagram as <dialect>" generators take EITHER
+// relationship key: the list is resolved with `foreignKeyList`, exactly like
+// their per-database counterparts next door.
+import type { CodecDiagram, CodecType, HasTypes, TypedField } from "../types.js";
+import { escapeQuotes, foreignKeyList, getInlineFK, parseDefault } from "./shared.js";
 
 export function getJsonType(f: TypedField): string {
   if (!Object.keys(defaultTypes).includes(f.type)) {
@@ -191,7 +194,7 @@ export function getTypeString(
   return undefined;
 }
 
-export function jsonToMySQL(obj: CodecDiagram & HasReferences & HasTypes): string {
+export function jsonToMySQL(obj: CodecDiagram & HasTypes): string {
   return `${obj.tables
     .map(
       (table) =>
@@ -230,7 +233,7 @@ export function jsonToMySQL(obj: CodecDiagram & HasReferences & HasTypes): strin
           )
           .join("\n")}`}`,
     )
-    .join("\n")}\n${obj.references
+    .join("\n")}\n${foreignKeyList(obj)
     .map((r) => {
       const { name: startName, fields: startFields } = obj.tables.find(
         (t) => t.id === r.startTableId,
@@ -246,7 +249,7 @@ export function jsonToMySQL(obj: CodecDiagram & HasReferences & HasTypes): strin
     .join("\n")}`;
 }
 
-export function jsonToPostgreSQL(obj: CodecDiagram & HasReferences & HasTypes): string {
+export function jsonToPostgreSQL(obj: CodecDiagram & HasTypes): string {
   return `${obj.types.map((type) => {
     const typeStatements = type.fields
       .filter((f) => f.type === "ENUM" || f.type === "SET")
@@ -327,7 +330,7 @@ export function jsonToPostgreSQL(obj: CodecDiagram & HasReferences & HasTypes): 
           )
           .join("\n")}`,
     )
-    .join("\n")}\n${obj.references
+    .join("\n")}\n${foreignKeyList(obj)
     .map((r) => {
       const { name: startName, fields: startFields } = obj.tables.find(
         (t) => t.id === r.startTableId,
@@ -374,10 +377,12 @@ export function getSQLiteType(field: TypedField): string {
   }
 }
 
-export function jsonToSQLite(obj: CodecDiagram & HasReferences): string {
+export function jsonToSQLite(obj: CodecDiagram): string {
   return obj.tables
     .map((table) => {
       const inlineFK = getInlineFK(table, obj);
+      // Same separator fix as ./sqlite.ts — see the comment there.
+      const inlineFKSeparator = inlineFK === "" ? "" : ",\n";
       return `${
         table.comment === "" ? "" : `/* ${table.comment} */\n`
       }CREATE TABLE IF NOT EXISTS "${table.name}" (\n${table.fields
@@ -398,8 +403,8 @@ export function jsonToSQLite(obj: CodecDiagram & HasReferences): string {
           ? `,\n\tPRIMARY KEY(${table.fields
               .filter((f) => f.primary)
               .map((f) => `"${f.name}"`)
-              .join(", ")})${inlineFK !== "" ? ",\n" : ""}`
-          : ""
+              .join(", ")})${inlineFKSeparator}`
+          : inlineFKSeparator
       }${inlineFK}\n);\n${table.indices
         .map(
           (i) =>
@@ -412,7 +417,7 @@ export function jsonToSQLite(obj: CodecDiagram & HasReferences): string {
     .join("\n");
 }
 
-export function jsonToMariaDB(obj: CodecDiagram & HasReferences & HasTypes): string {
+export function jsonToMariaDB(obj: CodecDiagram & HasTypes): string {
   return `${obj.tables
     .map(
       (table) =>
@@ -451,7 +456,7 @@ export function jsonToMariaDB(obj: CodecDiagram & HasReferences & HasTypes): str
           )
           .join("\n")}`}`,
     )
-    .join("\n")}\n${obj.references
+    .join("\n")}\n${foreignKeyList(obj)
     .map((r) => {
       const { name: startName, fields: startFields } = obj.tables.find(
         (t) => t.id === r.startTableId,
@@ -467,7 +472,7 @@ export function jsonToMariaDB(obj: CodecDiagram & HasReferences & HasTypes): str
     .join("\n")}`;
 }
 
-export function jsonToSQLServer(obj: CodecDiagram & HasReferences & HasTypes): string {
+export function jsonToSQLServer(obj: CodecDiagram & HasTypes): string {
   return `${obj.types
     .map((type) => {
       return `${
@@ -514,7 +519,7 @@ export function jsonToSQLServer(obj: CodecDiagram & HasReferences & HasTypes): s
           )
           .join("")}`,
     )
-    .join("\n")}\n${obj.references
+    .join("\n")}\n${foreignKeyList(obj)
     .map((r) => {
       const { name: startName, fields: startFields } = obj.tables.find(
         (t) => t.id === r.startTableId,
@@ -530,7 +535,7 @@ export function jsonToSQLServer(obj: CodecDiagram & HasReferences & HasTypes): s
     .join("\n")}`;
 }
 
-export function jsonToOracleSQL(obj: CodecDiagram & HasReferences): string {
+export function jsonToOracleSQL(obj: CodecDiagram): string {
   return `${obj.tables
     .map(
       (table) =>
@@ -579,7 +584,7 @@ export function jsonToOracleSQL(obj: CodecDiagram & HasReferences): string {
           )
           .join("\n")}`,
     )
-    .join("\n\n")}\n${obj.references
+    .join("\n\n")}\n${foreignKeyList(obj)
     .map((r) => {
       const { name: startName, fields: startFields } = obj.tables.find(
         (t) => t.id === r.startTableId,

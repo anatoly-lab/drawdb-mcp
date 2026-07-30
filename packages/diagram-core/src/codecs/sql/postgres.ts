@@ -4,7 +4,7 @@
 
 import { typeMeta } from "../../data/datatypes.js";
 import type { CodecDiagram } from "../types.js";
-import { escapeQuotes, exportFieldComment, parseDefault } from "./shared.js";
+import { escapeQuotes, exportFieldComment, foreignKeyList, parseDefault } from "./shared.js";
 
 export function toPostgres(diagram: CodecDiagram): string {
   const enumStatements = (diagram.enums || [])
@@ -84,7 +84,10 @@ export function toPostgres(diagram: CodecDiagram): string {
     })
     .join("\n\n");
 
-  const foreignKeyStatements = (diagram.references || diagram.relationships || [])
+  // This dialect's own fallback (added locally in v1.2.0, not upstream) IS the
+  // shared rule — it now comes from one place, so a `relationships`-only caller
+  // behaves the same in all six.
+  const foreignKeyStatements = foreignKeyList(diagram)
     .map((r) => {
       const startTable = diagram.tables.find((t) => t.id === r.startTableId);
       const endTable = diagram.tables.find((t) => t.id === r.endTableId);

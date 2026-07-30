@@ -5,6 +5,8 @@ import {
   applyOp,
   applyUpdateType,
   createEmptyState,
+  DB,
+  DiagramCoreError,
   resolveDeps,
 } from "../src/index.js";
 import type { DrawDBType, OpOf } from "../src/index.js";
@@ -158,5 +160,83 @@ describe("deleteType", () => {
   it("does not mutate the input state", () => {
     const state = stateWith({ types: [typeEntity("a"), typeEntity("b")] });
     expectNoMutation(state, () => applyOp(state, { type: "deleteType", id: "a" }));
+  });
+});
+
+describe("addType: dialect capability gate", () => {
+  // `hasTypes` per apps/gui/src/data/databases.js: postgresql AND generic.
+  // The generic case is the one worth pinning — it is why the default empty
+  // diagram accepts `addType` while refusing `addEnum`.
+  it("allows generic (the empty diagram's dialect) while addEnum on it throws", () => {
+    const { state: next } = applyOp(
+      createEmptyState(),
+      { type: "addType", data: null },
+      testDeps(),
+    );
+    expect(next.types).toHaveLength(1);
+
+    expect(() => applyOp(createEmptyState(), { type: "addEnum", data: null }, testDeps())).toThrow(
+      DiagramCoreError,
+    );
+  });
+
+  it("allows postgresql", () => {
+    const { state: next } = applyOp(
+      createEmptyState(DB.POSTGRES),
+      { type: "addType", data: null },
+      testDeps(),
+    );
+    expect(next.types).toHaveLength(1);
+  });
+
+  it("throws UNSUPPORTED on mysql", () => {
+    const state = stateWith({ database: DB.MYSQL });
+    expect(() => applyOp(state, { type: "addType", data: null }, testDeps())).toThrow(
+      'Custom types are not supported by database "mysql"',
+    );
+    try {
+      applyOp(state, { type: "addType", data: null }, testDeps());
+    } catch (error) {
+      expect((error as DiagramCoreError).code).toBe("UNSUPPORTED");
+    }
+  });
+
+  it("throws for every other dialect too (sqlite / mariadb / transactsql / oraclesql)", () => {
+    for (const database of [DB.SQLITE, DB.MARIADB, DB.MSSQL, DB.ORACLESQL]) {
+      expect(() =>
+        applyOp(stateWith({ database }), { type: "addType", data: null }, testDeps()),
+      ).toThrow(`Custom types are not supported by database "${database}"`);
+    }
+  });
+
+  it("throws for a MATERIALIZED add too, before the duplicate-id guard", () => {
+    // Twin of the enum case: an unsupported dialect is the more fundamental
+    // refusal, so it must not depend on whether the id happens to collide.
+    const state = stateWith({ database: DB.MYSQL, types: [typeEntity("ty1")] });
+    expect(() => applyOp(state, { type: "addType", data: typeEntity("ty1") }, testDeps())).toThrow(
+      'Custom types are not supported by database "mysql"',
+    );
+  });
+
+  it("has NO OPINION when the caller's slice carries no database (the GUI's TypesContext)", () => {
+    const { result } = applyAddType(
+      { types: [] },
+      { type: "addType", data: null },
+      resolveDeps(testDeps()),
+    );
+    expect(result.id).toBe("id1");
+  });
+
+  it("does NOT gate update/delete — cleanup of an adopted ghost must stay possible", () => {
+    const ghosted = stateWith({ database: DB.MYSQL, types: [typeEntity("ghost")] });
+
+    const renamed = applyOp(ghosted, {
+      type: "updateType",
+      id: "ghost",
+      updates: { name: "renamed" },
+    }).state;
+    expect(renamed.types[0]?.name).toBe("renamed");
+
+    expect(applyOp(ghosted, { type: "deleteType", id: "ghost" }).state.types).toEqual([]);
   });
 });

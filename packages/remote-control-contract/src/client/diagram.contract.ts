@@ -5,13 +5,17 @@
 import { oc } from "@orpc/contract";
 import { z } from "zod";
 
-import { diagramImportSchema } from "../schemas.js";
+import { databaseSchema, diagramImportSchema } from "../schemas.js";
 
 export const diagramClientContract = {
   setDatabase: oc
     .input(
       z.object({
-        database: z.string(),
+        // `databaseSchema`, not `z.string()`: this push mirrors a dialect the
+        // backend has ALREADY committed, and the state schema only accepts the
+        // seven `DB` ids. A looser input here could only ever carry a value the
+        // source of truth cannot hold.
+        database: databaseSchema,
       }),
     )
     .output(z.void()),

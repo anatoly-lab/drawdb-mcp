@@ -4,7 +4,7 @@ import { parseOp } from "../ops.js";
 import type { Op, OpResult, OpType } from "../ops.js";
 import type { DiagramState } from "../state.js";
 import { applyAddArea, applyDeleteArea, applyUpdateArea } from "./areas.js";
-import { applyImportDiagram, applySetDatabase } from "./diagram.js";
+import { applyImportDiagramWithMeta, applySetDatabase } from "./diagram.js";
 import { applyAddEnum, applyDeleteEnum, applyUpdateEnum } from "./enums.js";
 import { applyAddField, applyDeleteField, applyUpdateField } from "./fields.js";
 import { applyAddNote, applyDeleteNote, applyUpdateNote } from "./notes.js";
@@ -124,7 +124,8 @@ function applyParsedOp(
     case "setDatabase":
       return voided(applySetDatabase(state, validated)) as ApplyOpOutcome<OpType>;
     case "importDiagram":
-      return voided(applyImportDiagram(state, validated, resolved)) as ApplyOpOutcome<OpType>;
+      // NOT `voided`: the import reports what its id normalisation dropped.
+      return applyImportDiagramWithMeta(state, validated, resolved) as ApplyOpOutcome<OpType>;
   }
 }
 

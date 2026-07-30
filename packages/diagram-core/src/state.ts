@@ -1,6 +1,7 @@
 import { nanoid } from "nanoid";
 
 import { DB } from "./constants.js";
+import type { DatabaseId } from "./constants.js";
 import { DiagramCoreError } from "./errors.js";
 import { diagramSchema } from "./schemas.js";
 import type { DrawDBDiagram, DrawDBEnum, DrawDBTable, DrawDBType } from "./schemas.js";
@@ -30,7 +31,7 @@ export const diagramStateSchema = diagramSchema;
  * (apps/gui/src/context/DiagramContextProvider.jsx: `useState(DB.GENERIC)`)
  * and the fallback `importDiagram` uses when the payload omits it.
  */
-export function createEmptyState(database: string = DB.GENERIC): DiagramState {
+export function createEmptyState(database: DatabaseId = DB.GENERIC): DiagramState {
   return {
     database,
     tables: [],

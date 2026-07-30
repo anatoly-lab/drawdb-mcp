@@ -3,7 +3,7 @@ import { Tool } from "@rekog/mcp-nest";
 import type { Context } from "@rekog/mcp-nest";
 import { z } from "zod";
 import { asCodecDiagram, toDBML } from "@drawdb-mcp/diagram-core";
-import type { CodecDiagram, HasEnums, HasRelationships } from "@drawdb-mcp/diagram-core";
+import type { CodecDiagram, HasEnums } from "@drawdb-mcp/diagram-core";
 import { DiagramStateService } from "@/diagram-state";
 
 @Injectable()
@@ -28,14 +28,12 @@ export class ExportDBMLTool {
       // match without a translator. There is no i18n in a headless backend, and
       // inventing one would be worse than matching the raw values.
       //
-      // The cast narrows `CodecDiagram`'s optional `enums`/`relationships` to
-      // required, which `toDBML` dereferences unguarded. It is sound BY TYPE
-      // here, not by hope: `DiagramState` has all seven keys non-optional.
-      // `CodecDiagram` only makes them optional because its other two callers
-      // (the GUI export menu, the DBML side panel) send different subsets.
-      const diagram = asCodecDiagram(this.diagramState.getState()) as CodecDiagram &
-        HasEnums &
-        HasRelationships;
+      // The cast narrows `CodecDiagram`'s optional `enums` to required, which
+      // `toDBML` dereferences unguarded. It is sound BY TYPE here, not by hope:
+      // `DiagramState` has all seven keys non-optional. (The relationship list
+      // needs no cast: `toDBML` resolves `references`/`relationships` through
+      // the codecs' shared `foreignKeyList` rule.)
+      const diagram = asCodecDiagram(this.diagramState.getState()) as CodecDiagram & HasEnums;
       const dbml = toDBML(diagram);
 
       await context.reportProgress({ progress: 100, total: 100 });

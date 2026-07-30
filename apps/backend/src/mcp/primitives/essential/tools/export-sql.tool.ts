@@ -14,7 +14,7 @@ export class ExportSQLTool {
   @Tool({
     name: "export_sql",
     description:
-      "Export the diagram as SQL DDL statements for the current database type. Returns CREATE TABLE, CREATE INDEX, ALTER TABLE, and other SQL statements. The SQL format is specific to the database type set in the diagram (MySQL, PostgreSQL, SQLite, MariaDB, MSSQL, OracleSQL).",
+      'Export the diagram as SQL DDL statements for the current database type. Returns CREATE TABLE, CREATE INDEX, ALTER TABLE, and other SQL statements. The SQL format is specific to the database type set in the diagram (MySQL, PostgreSQL, SQLite, MariaDB, MSSQL, OracleSQL); the "generic" database type returns an empty string.',
     parameters: z.object({}),
   })
   async exportSQL(input: any, context: Context) {
@@ -26,10 +26,9 @@ export class ExportSQLTool {
       // diagram it used to send. `generic` (and any unknown dialect) yields the
       // empty string; that is documented tool behaviour, not an error.
       //
-      // KNOWN, PRESERVED: every generator except postgres reads `references`
-      // and this state carries `relationships`, so those dialects throw exactly
-      // as they did over the wire. Parity, not a regression — see
-      // packages/diagram-core/src/codecs/sql/index.ts.
+      // Every dialect works from this state's `relationships`: `exportSQL`
+      // normalises the two relationship keys once, before it dispatches (see
+      // `withForeignKeys` in packages/diagram-core/src/codecs/sql/shared.ts).
       const diagram = this.diagramState.getState();
       const sql = exportSQL(asCodecDiagram(diagram));
 

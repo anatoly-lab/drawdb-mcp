@@ -56,11 +56,14 @@ export default function DiagramContextProvider({ children }) {
 
   const addTable = (data, addToHistory = true) => {
     if (data) {
-      // TOLERANCE: `duplicate`/`paste` in ControlPanel call this with a BARE
-      // table instead of the `{ table, index }` restore shape, which used to
-      // splice `undefined` into the array (a pre-existing upstream crash).
-      // Bail before touching anything so the bug stays local instead of also
-      // poisoning the backend with a malformed collection.
+      // TOLERANCE, now purely defensive: no caller passes a bare table any
+      // more. `duplicate`/`paste` in ControlPanel used to (upstream's bug -
+      // `data.table` was `undefined`, which spliced `undefined` into the array),
+      // and both now go through that file's `insertTable`, which supplies the
+      // `{ table, index }` restore shape; the undo/redo restores and the
+      // materialized `addTable` push already did. Kept because the cost of the
+      // shape being wrong is not a local crash but a malformed collection
+      // submitted to the backend.
       if (data.table == null) return undefined;
       // UI-only: an undo/redo restore (or paste/duplicate) re-inserting a
       // ready-made table at a recorded index. Not expressible as a core op.
@@ -78,8 +81,11 @@ export default function DiagramContextProvider({ children }) {
         return temp;
       });
       if (addToHistory) {
-        // Only reachable from a materialized `addTable` push (the undo/redo
-        // restores all pass `false`), which wants its own undo entry.
+        // The two callers that insert a READY-MADE table and want an undo entry
+        // for it: the materialized `addTable` push, and ControlPanel's
+        // `insertTable` (duplicate / paste), both on the default `true`. The
+        // undo/redo restores take this same branch with `false` - replaying
+        // history must not push more history.
         setUndoStack((prev) => [
           ...prev,
           {

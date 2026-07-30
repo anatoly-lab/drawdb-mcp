@@ -276,8 +276,10 @@ export default async function globalSetup(): Promise<void> {
   process.env.GUI_URL = running.guiUrl;
 
   let browserServerPid: number | null = null;
-  let wsEndpoint: string | null = null;
-  let cdpEndpoint: string | null = null;
+  // No `= null` on these two: unlike the pids below, the catch block never
+  // reads them, so an initialiser would be dead (eslint no-useless-assignment).
+  let wsEndpoint: string;
+  let cdpEndpoint: string;
   let keeperPid: number | null = null;
 
   try {

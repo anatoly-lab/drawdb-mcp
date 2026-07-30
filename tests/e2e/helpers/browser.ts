@@ -21,6 +21,7 @@ export async function waitForWsConnected(page: Page): Promise<void> {
     const cause = err instanceof Error ? err.message : String(err);
     throw new Error(
       `Timed out waiting for "AI Connected" indicator. Check that VITE_REMOTE_CONTROL_ENABLED is set in the Docker image build (it is set in the project Dockerfile by default). Underlying error: ${cause}`,
+      { cause: err },
     );
   }
 }

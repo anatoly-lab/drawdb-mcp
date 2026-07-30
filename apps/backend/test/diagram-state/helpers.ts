@@ -108,7 +108,15 @@ export async function makeService(
   return service;
 }
 
-/** Deterministic id factory: id1, id2, id3, ... (mirrors diagram-core's). */
+/**
+ * Deterministic id factory: id1, id2, id3, ... (mirrors diagram-core's).
+ *
+ * GAPS ARE NORMAL AFTER A FAILED WRITE. The reducer runs — and mints its ids —
+ * before the resulting state is validated and before `store.save`, so an op
+ * that is then REJECTED (commit-invariant failure, store error) has still
+ * consumed sequence numbers. Nothing rewinds the counter. Assert on the shape
+ * of the state that survived, not on the exact id a later op receives.
+ */
 export function seqIds(prefix = "id"): () => string {
   let n = 0;
   return () => `${prefix}${++n}`;

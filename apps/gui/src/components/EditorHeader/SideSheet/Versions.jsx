@@ -1,5 +1,4 @@
-import { useCallback, useContext, useEffect, useState, useMemo, useRef } from "react";
-import { IdContext } from "../../../context/IdContext";
+import { useCallback, useEffect, useState, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Button, Spin, Steps, Tag, Toast } from "@douyinfe/semi-ui";
 import { IconPlus } from "@douyinfe/semi-icons";
@@ -16,6 +15,7 @@ import { DateTime } from "luxon";
 import {
   useAreas,
   useDiagram,
+  useDiagramIds,
   useEnums,
   useLayout,
   useNotes,
@@ -23,15 +23,18 @@ import {
   useTypes,
 } from "../../../hooks";
 import { databases } from "../../../data/databases";
+import { reIndex } from "../../../data/newDiagram";
 import { loadCache, saveCache } from "../../../utils/cache";
-import { ensureEnumIds, ensureTypeIds } from "@drawdb-mcp/diagram-core";
 import { submitDocument } from "../../../sync/ops";
+import { resolveEnumsTypes } from "../../../utils/enumsTypes";
+import { warnDroppedRelationships } from "../../../utils/importWarnings";
+import { normalizeDiagramIds } from "../../../utils/normalizeIds";
 import { useSyncReadOnly } from "../../../sync/useSyncStatus";
 
 const LIMIT = 10;
 
 export default function Versions({ open, title, setTitle }) {
-  const { gistId, setGistId, version, setVersion } = useContext(IdContext);
+  const { gistId, setGistId, version, setVersion } = useDiagramIds();
   const { areas, setAreas } = useAreas();
   const { setLayout } = useLayout();
   const { database, tables, relationships, setTables, setRelationships } = useDiagram();
@@ -100,32 +103,64 @@ export default function Versions({ open, title, setTitle }) {
         const content = version.data.files[VERSION_FILENAME].content;
         const parsedDiagram = JSON.parse(content);
 
-        setTables(parsedDiagram.tables);
-        setRelationships(parsedDiagram.relationships);
-        setAreas(parsedDiagram.subjectAreas);
-        setNotes(parsedDiagram.notes);
+        // ID NORMALISATION, BACK-FILL MODE — the same rule as every other
+        // whole-document load, and this was the last one missing it. A revision is
+        // a GIST written by whatever build recorded it, so it can carry the
+        // pre-nanoid id model exactly like a legacy Dexie row can; and this path
+        // `submitDocument`s, so a numeric id here is one the backend re-mints on
+        // commit, leaving the two sides holding different ids for the same tables.
+        // The user's next edit is then rejected and the repair pull replaces the
+        // revision they just opened. See ../../../utils/normalizeIds.js.
+        //
+        // BACK-FILL, not re-issue: a revision recorded by a current build already
+        // carries the ids this diagram's history is written in, and viewing it is
+        // not forking it.
+        //
+        // NO `coerceDatabase` HERE, unlike the loads in Workspace.jsx: this path
+        // deliberately keys off the CURRENT `database` (a revision is a past state
+        // of THIS diagram) and never reads the revision's own, so there is no
+        // untrusted dialect to coerce.
+        const {
+          tables: nextTables,
+          relationships: nextRelationships,
+          droppedRelationships,
+        } = normalizeDiagramIds({
+          tables: parsedDiagram.tables,
+          relationships: parsedDiagram.relationships,
+        });
+        warnDroppedRelationships(droppedRelationships);
+        // AREAS AND NOTES ARE RE-INDEXED for the same "this is an arbitrary blob"
+        // reason: a revision is a GIST, and their `id` IS their array index — ids
+        // `[0, 2, 5]` are read as three entities at 0..2 whose `id` fields lie, so
+        // `deleteArea`/`updateArea` (which do `areas[id]`) address the wrong one.
+        // Also covers the `?? []` these two reads were missing. See
+        // ../../../data/newDiagram.js.
+        const nextAreas = reIndex(parsedDiagram.subjectAreas);
+        const nextNotes = reIndex(parsedDiagram.notes);
+
+        setTables(nextTables);
+        setRelationships(nextRelationships);
+        setAreas(nextAreas);
+        setNotes(nextNotes);
         setTitle(parsedDiagram.title);
 
-        // `ensureTypeIds`/`ensureEnumIds` MINT ids, so they run once and the
-        // same arrays feed both the setter and the DOC op below.
-        let nextTypes = types;
-        let nextEnums = enums;
-        if (databases[database].hasTypes) {
-          nextTypes = ensureTypeIds(parsedDiagram.types);
-          setTypes(nextTypes);
-        }
-
-        if (databases[database].hasEnums) {
-          nextEnums = ensureEnumIds(parsedDiagram.enums);
-          setEnums(nextEnums);
-        }
+        // Same rule as every other whole-document load
+        // (../../../utils/enumsTypes.js), keyed off the CURRENT `database` as
+        // this whole block is — a revision is a past state of THIS diagram, so
+        // its dialect is not in question. The empty half matters here too: this
+        // path `submitDocument`s, so falling through to the values the tab
+        // happens to hold would put entities the revision never had into the
+        // diagram of record.
+        const { enums: nextEnums, types: nextTypes } = resolveEnumsTypes(database, parsedDiagram);
+        setTypes(nextTypes);
+        setEnums(nextEnums);
 
         submitDocument({
           database,
-          tables: parsedDiagram.tables,
-          relationships: parsedDiagram.relationships,
-          areas: parsedDiagram.subjectAreas,
-          notes: parsedDiagram.notes,
+          tables: nextTables,
+          relationships: nextRelationships,
+          areas: nextAreas,
+          notes: nextNotes,
           enums: nextEnums,
           types: nextTypes,
         });
@@ -148,8 +183,6 @@ export default function Versions({ open, title, setTitle }) {
       setTypes,
       setEnums,
       setTitle,
-      types,
-      enums,
     ],
   );
 

@@ -1,11 +1,12 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback } from "react";
 import ControlPanel from "./EditorHeader/ControlPanel";
 import Canvas from "./EditorCanvas/Canvas";
 import { CanvasContextProvider } from "../context/CanvasContextProvider";
 import { IdContext } from "../context/IdContext";
 import SidePanel from "./EditorSidePanel/SidePanel";
-import { DB, State } from "../data/constants";
+import { DEFAULT_DIAGRAM_NAME, State } from "../data/constants";
 import { db } from "../data/db";
+import { reIndex } from "../data/newDiagram";
 import {
   useLayout,
   useSettings,
@@ -25,16 +26,22 @@ import { markDocumentReady } from "../sync/documentReady";
 import { runUnguarded } from "../sync/editGuard";
 import { submitDocument } from "../sync/ops";
 import { submitOp } from "../sync/opQueue";
+import { onRemoteApplied } from "../sync/remoteOrigin";
 import { SYNC_SYNCED, isEditable } from "../sync/syncStatus";
+import { hasPendingTemplateIntent } from "../sync/templateIntent";
 import useSyncStatus from "../sync/useSyncStatus";
+import { coerceDatabase } from "../utils/coerceDatabase";
+import { resolveEnumsTypes } from "../utils/enumsTypes";
+import { warnDroppedRelationships } from "../utils/importWarnings";
+import { normalizeDiagramIds } from "../utils/normalizeIds";
 import FloatingControls from "./FloatingControls";
 import SyncBanner from "./SyncBanner";
+import TemplateIntent from "./TemplateIntent";
 import { Button, Modal, Tag } from "@douyinfe/semi-ui";
 import { IconAlertTriangle } from "@douyinfe/semi-icons";
 import { useTranslation } from "react-i18next";
 import { databases } from "../data/databases";
 import { isRtl } from "../i18n/utils/rtl";
-import { ensureEnumIds, ensureTypeIds } from "@drawdb-mcp/diagram-core";
 import { useSearchParams } from "react-router-dom";
 import { get, SHARE_FILENAME } from "../api/gists";
 
@@ -67,7 +74,7 @@ export default function WorkSpace() {
   const [gistId, setGistId] = useState("");
   const [version, setVersion] = useState("");
   const [loadedFromGistId, setLoadedFromGistId] = useState("");
-  const [title, setTitle] = useState("Untitled Diagram");
+  const [title, setTitle] = useState(DEFAULT_DIAGRAM_NAME);
   const [resize, setResize] = useState(false);
   const [width, setWidth] = useState(SIDEPANEL_MIN_WIDTH);
   const [lastSaved, setLastSaved] = useState("");
@@ -76,6 +83,17 @@ export default function WorkSpace() {
   const [selectedDb, setSelectedDb] = useState("");
   // Set once the initial `load()` has settled; see the effect that consumes it.
   const [documentLoaded, setDocumentLoaded] = useState(false);
+  /**
+   * The boot load found no document AND suppressed the database picker because a
+   * /templates intent was pending (see `load`). If that intent then fails, the
+   * picker has to come back — otherwise a first-ever-boot tab is left with no
+   * diagram, no template and no way to pick a dialect.
+   *
+   * Cleared, like `showSelectDbModal` itself, the moment the backend answers the
+   * dialect question instead (the `onRemoteApplied` listener below): a re-ask over
+   * an adopted document is the same bug as leaving the modal up over one.
+   */
+  const [pickerDeferred, setPickerDeferred] = useState(false);
   const { layout, setLayout } = useLayout();
   const { settings } = useSettings();
   const { types, setTypes } = useTypes();
@@ -90,17 +108,6 @@ export default function WorkSpace() {
   const { undoStack, redoStack, setUndoStack, setRedoStack } = useUndoRedo();
   const { t, i18n } = useTranslation();
   let [searchParams, setSearchParams] = useSearchParams();
-
-  // Mirror of the two collections `load` does NOT always write: a diagram
-  // whose database has no enums/types leaves those slices untouched, and the
-  // DOC ops below have to report the RESULTING document, all seven keys. A ref
-  // rather than a dependency because `load` is the identity behind the mount
-  // effect - adding `enums`/`types` to its deps would re-run the load on every
-  // enum edit.
-  const untouchedRef = useRef({ enums, types });
-  useEffect(() => {
-    untouchedRef.current = { enums, types };
-  });
 
   // Enable remote control if VITE_REMOTE_CONTROL_ENABLED is set
   const remoteControlEnabled = isRemoteControlEnabled();
@@ -221,7 +228,71 @@ export default function WorkSpace() {
     loadedFromGistId,
   ]);
 
+  /**
+   * The editor's OWN document loads: newest row, a row by `window.name`, a
+   * template, or a shared gist. Distinct from the header's document SWAP
+   * (../hooks/useLoadDiagram.js): these run under `runUnguarded` (see
+   * `applyLoaded`), ask no `canEdit()`, toast nothing, and never mark the
+   * document DIRTY — nothing here requests a save, because the editor filling
+   * its own document is not a user edit. (`loadFromGist`'s catch does write the
+   * save state, `State.FAILED_TO_LOAD`, but that REPORTS a load which did not
+   * happen; it asks for no write.)
+   *
+   * NOT boot-only, despite the name of the effect that first calls this. `load`
+   * re-runs whenever its identity changes — `searchParams` (autosave strips
+   * `?shareId=`), `selectedDb` (the database picker) — and
+   * `returnToCurrentDiagram` calls it directly, long after the handshake. So all
+   * four copies can submit a DOC op over a LIVE transport, which is why every
+   * one of them resolves enums/types through the shared rule in
+   * ../utils/enumsTypes.js rather than falling through to the values this tab
+   * happens to be holding.
+   *
+   * THREE THINGS ARE SANITISED IN ALL FOUR, and every one of them is a property
+   * of the SOURCE rather than of the path, which is why none of them can be
+   * skipped for "the trustworthy one" (there isn't one — a Dexie row can be as
+   * old as a gist can be arbitrary):
+   *
+   *   - enums/types, against the target dialect (../utils/enumsTypes.js);
+   *   - `database`, coerced to one of the seven ids (../utils/coerceDatabase.js) —
+   *     an unknown value fails the handshake offer's `z.enum` and throws on the
+   *     `databases[...]` lookups;
+   *   - TABLE/FIELD/RELATIONSHIP IDS, back-filled to strings with the endpoints
+   *     re-pointed (../utils/normalizeIds.js) — a numeric id is one the backend
+   *     re-mints on commit, which silently desynchronises the two sides.
+   */
   const load = useCallback(async () => {
+    /**
+     * "This load found nothing to show; ask the user which database to start
+     * with" — the inescapable picker (`closable={false}`, no cancel).
+     *
+     * SUPPRESSED WHILE A /templates INTENT IS PENDING, which is not a nicety.
+     * On a fresh browser (`db.diagrams` empty) the fork/edit intent and this
+     * modal race: the picker comes up over the template the intent is about to
+     * swap in, cannot be dismissed, and confirming it runs `setDatabase` plus a
+     * `setDatabase` op — silently overwriting the dialect the template brought
+     * with it, with no way back. The incoming template supplies the database, so
+     * the question is not ours to ask; `hasPendingTemplateIntent` is a
+     * NON-CONSUMING peek precisely so asking it here cannot disturb the
+     * consumer (../sync/templateIntent.js).
+     *
+     * If that intent later fails, `pickerDeferred` is what puts the question
+     * back — see `<TemplateIntent onDropped>` below. Without it, a first-ever
+     * boot whose template never arrives has no diagram, no template and no way
+     * to choose a dialect.
+     *
+     * SUPPRESSION IS ONE OF THREE WAYS THIS QUESTION RESOLVES; the other two are
+     * the user confirming it and the backend answering it for them. All three are
+     * documented together on the `onRemoteApplied` listener below.
+     */
+    const askForDatabase = () => {
+      if (selectedDb !== "") return;
+      if (hasPendingTemplateIntent()) {
+        setPickerDeferred(true);
+        return;
+      }
+      setShowSelectDbModal(true);
+    };
+
     const loadLatestDiagram = async () => {
       await db.diagrams
         .orderBy("lastModified")
@@ -229,35 +300,40 @@ export default function WorkSpace() {
         .then(
           applyLoaded((d) => {
             if (d) {
-              const dbType = d.database || DB.GENERIC;
+              const dbType = coerceDatabase(d.database);
+              // A row written by a pre-nanoid build carries numeric entity ids,
+              // and this is the path that opens it on plain boot. Back-filled for
+              // the same reason `loadTemplate` below does it — see the long note
+              // there.
+              const {
+                tables: nextTables,
+                relationships: nextRelationships,
+                droppedRelationships,
+              } = normalizeDiagramIds({
+                tables: d.tables,
+                relationships: d.references,
+              });
+              // A row whose foreign keys no longer resolve loses them, silently
+              // otherwise — see ../utils/importWarnings.js.
+              warnDroppedRelationships(droppedRelationships);
               setDatabase(dbType);
               setId(d.id);
               setGistId(d.gistId);
               setLoadedFromGistId(d.loadedFromGistId);
               setTitle(d.name);
-              setTables(d.tables);
-              setRelationships(d.references);
+              setTables(nextTables);
+              setRelationships(nextRelationships);
               setNotes(d.notes);
               setAreas(d.areas);
               setTasks(d.todos ?? []);
               setTransform({ pan: d.pan, zoom: d.zoom });
-              // `ensureTypeIds`/`ensureEnumIds` MINT ids, so they run once and
-              // the same arrays feed both the setter and the DOC op - calling
-              // them twice would hand the backend different ids.
-              let nextTypes = untouchedRef.current.types;
-              let nextEnums = untouchedRef.current.enums;
-              if (databases[dbType].hasTypes) {
-                nextTypes = ensureTypeIds(d.types);
-                setTypes(nextTypes);
-              }
-              if (databases[dbType].hasEnums) {
-                nextEnums = ensureEnumIds(d.enums);
-                setEnums(nextEnums);
-              }
+              const { enums: nextEnums, types: nextTypes } = resolveEnumsTypes(dbType, d);
+              setTypes(nextTypes);
+              setEnums(nextEnums);
               submitDocument({
                 database: dbType,
-                tables: d.tables,
-                relationships: d.references,
+                tables: nextTables,
+                relationships: nextRelationships,
                 areas: d.areas,
                 notes: d.notes,
                 enums: nextEnums,
@@ -266,7 +342,7 @@ export default function WorkSpace() {
               window.name = `d ${d.id}`;
             } else {
               window.name = "";
-              if (selectedDb === "") setShowSelectDbModal(true);
+              askForDatabase();
             }
           }),
         )
@@ -281,14 +357,24 @@ export default function WorkSpace() {
         .then(
           applyLoaded((diagram) => {
             if (diagram) {
-              const dbType = diagram.database || DB.GENERIC;
+              const dbType = coerceDatabase(diagram.database);
+              // Legacy numeric ids, same as the newest-row path above.
+              const {
+                tables: nextTables,
+                relationships: nextRelationships,
+                droppedRelationships,
+              } = normalizeDiagramIds({
+                tables: diagram.tables,
+                relationships: diagram.references,
+              });
+              warnDroppedRelationships(droppedRelationships);
               setDatabase(dbType);
               setId(diagram.id);
               setGistId(diagram.gistId);
               setLoadedFromGistId(diagram.loadedFromGistId);
               setTitle(diagram.name);
-              setTables(diagram.tables);
-              setRelationships(diagram.references);
+              setTables(nextTables);
+              setRelationships(nextRelationships);
               setAreas(diagram.areas);
               setNotes(diagram.notes);
               setTasks(diagram.todos ?? []);
@@ -298,20 +384,13 @@ export default function WorkSpace() {
               });
               setUndoStack([]);
               setRedoStack([]);
-              let nextTypes = untouchedRef.current.types;
-              let nextEnums = untouchedRef.current.enums;
-              if (databases[dbType].hasTypes) {
-                nextTypes = ensureTypeIds(diagram.types);
-                setTypes(nextTypes);
-              }
-              if (databases[dbType].hasEnums) {
-                nextEnums = ensureEnumIds(diagram.enums);
-                setEnums(nextEnums);
-              }
+              const { enums: nextEnums, types: nextTypes } = resolveEnumsTypes(dbType, diagram);
+              setTypes(nextTypes);
+              setEnums(nextEnums);
               submitDocument({
                 database: dbType,
-                tables: diagram.tables,
-                relationships: diagram.references,
+                tables: nextTables,
+                relationships: nextRelationships,
                 areas: diagram.areas,
                 notes: diagram.notes,
                 enums: nextEnums,
@@ -334,48 +413,75 @@ export default function WorkSpace() {
         .then(
           applyLoaded((diagram) => {
             if (diagram) {
-              const dbType = diagram.database || DB.GENERIC;
+              const dbType = coerceDatabase(diagram.database);
+              // ID NORMALISATION, BACK-FILL MODE. This is the ONE load path that
+              // opens a `db.templates` row as the document, and the seeded
+              // templates still carry the pre-nanoid id model (numbers on
+              // tables, on fields RESTARTING AT 0 PER TABLE, and on
+              // relationships). Submitted raw, those numbers poison the session:
+              // the backend mints strings for them on commit, so every id the
+              // editor is holding is one the backend does not have, and the
+              // user's first edit is rejected into a repair pull that discards
+              // the template.
+              //
+              // BACK-FILL, not re-issue — the mode matters here more than
+              // anywhere else. `window.name = "t <id>"` means this row is being
+              // EDITED IN PLACE, and a template saved by this fork already
+              // carries nanoids that autosave will write straight back to it.
+              // Re-issuing would rewrite the ids of a perfectly good template on
+              // every open. Only the legacy numbers change. (The FORK path is the
+              // opposite case and takes the opposite mode; see
+              // ../data/newDiagram.js.)
+              const {
+                tables: nextTables,
+                relationships: nextRelationships,
+                droppedRelationships,
+              } = normalizeDiagramIds(diagram);
+              warnDroppedRelationships(droppedRelationships);
+              // AREAS AND NOTES ARE RE-INDEXED, for the same reason the ids above
+              // are back-filled: their `id` IS their array index, and a
+              // `db.templates` row can be USER-SAVED (custom templates carry
+              // whatever the session that saved them held). Ids `[0, 2, 5]` are read
+              // as three entities at 0..2 whose `id` fields lie, so
+              // `deleteArea`/`updateArea` — which do `areas[id]` — address the wrong
+              // one. The FORK path already does this (../data/newDiagram.js); this
+              // is the same row opened for EDITING.
+              const nextAreas = reIndex(diagram.subjectAreas);
+              const nextNotes = reIndex(diagram.notes);
               setDatabase(dbType);
               setId(diagram.id);
               setTitle(diagram.title);
-              setTables(diagram.tables);
-              setRelationships(diagram.relationships);
-              setAreas(diagram.subjectAreas);
+              setTables(nextTables);
+              setRelationships(nextRelationships);
+              setAreas(nextAreas);
               setTasks(diagram.todos ?? []);
-              setNotes(diagram.notes);
+              setNotes(nextNotes);
               setTransform({
                 zoom: 1,
                 pan: { x: 0, y: 0 },
               });
               setUndoStack([]);
               setRedoStack([]);
-              let nextTypes = untouchedRef.current.types;
-              let nextEnums = untouchedRef.current.enums;
-              if (databases[dbType].hasTypes) {
-                nextTypes = ensureTypeIds(diagram.types);
-                setTypes(nextTypes);
-              }
-              if (databases[dbType].hasEnums) {
-                nextEnums = ensureEnumIds(diagram.enums);
-                setEnums(nextEnums);
-              }
+              const { enums: nextEnums, types: nextTypes } = resolveEnumsTypes(dbType, diagram);
+              setTypes(nextTypes);
+              setEnums(nextEnums);
               submitDocument({
                 database: dbType,
-                tables: diagram.tables,
-                relationships: diagram.relationships,
-                areas: diagram.subjectAreas,
-                notes: diagram.notes,
+                tables: nextTables,
+                relationships: nextRelationships,
+                areas: nextAreas,
+                notes: nextNotes,
                 enums: nextEnums,
                 types: nextTypes,
               });
             } else {
-              if (selectedDb === "") setShowSelectDbModal(true);
+              askForDatabase();
             }
           }),
         )
         .catch((error) => {
           console.log(error);
-          if (selectedDb === "") setShowSelectDbModal(true);
+          askForDatabase();
         });
     };
 
@@ -387,33 +493,50 @@ export default function WorkSpace() {
         .then(
           applyLoaded(({ data }) => {
             const parsedDiagram = JSON.parse(data.files[SHARE_FILENAME].content);
+            // The LEAST trustworthy `database` in the app: a gist is a JSON blob
+            // from an arbitrary account, written by whatever drawdb build shared
+            // it, and this was the only load path that passed it straight through
+            // — `databases[database]` lookups in `resolveEnumsTypes` and autosave
+            // would throw on an unknown key, and the handshake offer would fail
+            // the backend's `z.enum` outright. See ../utils/coerceDatabase.js.
+            const dbType = coerceDatabase(parsedDiagram.database);
+            // ...and the least trustworthy ids, for the same reason. Nothing
+            // validates a gist's contents at all (unlike the file import, which
+            // at least checks that endpoints resolve), so it is back-filled like
+            // every other stored document.
+            const {
+              tables: nextTables,
+              relationships: nextRelationships,
+              droppedRelationships,
+            } = normalizeDiagramIds(parsedDiagram);
+            warnDroppedRelationships(droppedRelationships);
+            // AREAS AND NOTES ARE RE-INDEXED for the same "nothing validates a
+            // gist" reason, and they need it MORE than the tables do: their `id`
+            // IS their array index, so a blob carrying ids `[0, 2, 5]` makes
+            // `deleteArea`/`updateArea` (which do `areas[id]`) address the wrong
+            // entity — or nothing at all. See ../data/newDiagram.js.
+            const nextAreas = reIndex(parsedDiagram.subjectAreas);
+            const nextNotes = reIndex(parsedDiagram.notes);
             setUndoStack([]);
             setRedoStack([]);
             setGistId(shareId);
             setLoadedFromGistId(shareId);
-            setDatabase(parsedDiagram.database);
+            setDatabase(dbType);
             setTitle(parsedDiagram.title);
-            setTables(parsedDiagram.tables);
-            setRelationships(parsedDiagram.relationships);
-            setNotes(parsedDiagram.notes);
-            setAreas(parsedDiagram.subjectAreas);
+            setTables(nextTables);
+            setRelationships(nextRelationships);
+            setNotes(nextNotes);
+            setAreas(nextAreas);
             setTransform(parsedDiagram.transform);
-            let nextTypes = untouchedRef.current.types;
-            let nextEnums = untouchedRef.current.enums;
-            if (databases[parsedDiagram.database].hasTypes) {
-              nextTypes = ensureTypeIds(parsedDiagram.types);
-              setTypes(nextTypes);
-            }
-            if (databases[parsedDiagram.database].hasEnums) {
-              nextEnums = ensureEnumIds(parsedDiagram.enums);
-              setEnums(nextEnums);
-            }
+            const { enums: nextEnums, types: nextTypes } = resolveEnumsTypes(dbType, parsedDiagram);
+            setTypes(nextTypes);
+            setEnums(nextEnums);
             submitDocument({
-              database: parsedDiagram.database,
-              tables: parsedDiagram.tables,
-              relationships: parsedDiagram.relationships,
-              areas: parsedDiagram.subjectAreas,
-              notes: parsedDiagram.notes,
+              database: dbType,
+              tables: nextTables,
+              relationships: nextRelationships,
+              areas: nextAreas,
+              notes: nextNotes,
               enums: nextEnums,
               types: nextTypes,
             });
@@ -513,6 +636,77 @@ export default function WorkSpace() {
   ]);
 
   /**
+   * WITHDRAW THE DATABASE QUESTION AS SOON AS THE AUTHORITATIVE STATE ANSWERS IT.
+   *
+   * The picker is inescapable by construction (`closable={false}`,
+   * `hasCancel={false}`) and it means exactly one thing: THIS BOOT FOUND NOTHING
+   * TO SHOW, so which dialect should the empty diagram start in? A remote apply —
+   * an ADOPTION, or an MCP push — makes that question obsolete, because the
+   * document (dialect included: `writeDocument` sets `database` from the adopted
+   * state) is now the backend's rather than a local default awaiting a choice.
+   *
+   * LEAVING IT UP IS A DATA-INTEGRITY BUG, not a cosmetic one, and the reachable
+   * case is a FIRST-EVER BOOT against a backend that already holds a diagram: the
+   * picker does not block the remote-control handshake, so `openDiagram` answers
+   * `pull` and `adoptDocument` (../sync/SyncBridge.jsx) replaces the editor's
+   * document underneath the modal. Confirming it then runs `setDatabase` plus a
+   * `setDatabase` OP against the ADOPTED diagram, and both outcomes are bad:
+   *
+   *   - the adopted diagram has no enums/types → the op is accepted, and the AI's
+   *     diagram has been silently re-dialected by a dialog that was asking about a
+   *     different (empty) document;
+   *   - it has them → the backend refuses with UNSUPPORTED, the queue reports an
+   *     application error, and the repair pull adopts again — a flicker with no
+   *     explanation on screen.
+   *
+   * `pickerDeferred` IS CLEARED TOO, which is the same bug through the other door:
+   * a suppressed question that a failing /templates intent later re-asks
+   * (`onDropped` below) would put the modal up over the adopted document, where
+   * confirming it does exactly the damage above.
+   *
+   * ## The picker therefore has THREE exits, and only three
+   *
+   *   1. USER CONFIRM — the intended one. The modal's `onOk` sets the dialect,
+   *      submits the op and closes;
+   *   2. HERE — the authoritative state arrived, so the question is moot and its
+   *      own answer would now be destructive. Both the open question and the
+   *      deferred one are dropped;
+   *   3. NEVER ASKED AT ALL — `askForDatabase` suppressed it because a /templates
+   *      intent was pending (`hasPendingTemplateIntent`), the template being the
+   *      thing that supplies the dialect. If that intent fails, `onDropped` re-asks
+   *      through `pickerDeferred`, which lands back at exit 1 or 2.
+   *
+   * COMPOSES WITH THE DEFERRED SAVE below, which is what makes this safe rather
+   * than merely tidy: that effect skips while the picker is up, and an adoption has
+   * already set `saveState` to SAVING. This listener runs INSIDE the adoption's own
+   * batch (`onRemoteApplied` fires synchronously as `runAsRemote` unwinds), so the
+   * commit that carries the adopted document also carries `showSelectDbModal:
+   * false` — the save effect sees SAVING with no picker and writes the row. The
+   * deferral is RELEASED, not lost.
+   *
+   * A SUBSCRIPTION rather than a "did the collections become non-empty?" effect,
+   * because `react-hooks/set-state-in-effect` (correctly) refuses a setState in an
+   * effect body — and because the honest trigger is "the backend spoke", not "the
+   * arrays grew". It also cannot bounce: nothing here can make the picker reopen,
+   * so emptying the document by hand later does not resurrect a stale question.
+   *
+   * The one loose edge: `onRemoteApplied` deliberately does not distinguish reads
+   * from writes (see ../sync/remoteOrigin.js), so a pure-read push would withdraw
+   * the question too. Those five commands are no longer sent by anything (see
+   * CLAUDE.md), and the cost if one ever is again is that the tab keeps
+   * `DiagramContext`'s default dialect — the same outcome as answering "Generic",
+   * and still changeable through File > New.
+   */
+  useEffect(
+    () =>
+      onRemoteApplied(() => {
+        setShowSelectDbModal(false);
+        setPickerDeferred(false);
+      }),
+    [],
+  );
+
+  /**
    * Autosave. Suspended while VIEWING A HISTORICAL VERSION, and only then.
    *
    * Keyed on `version` rather than on `layout.readOnly`, which since chunk 6
@@ -533,14 +727,39 @@ export default function WorkSpace() {
    *
    * `version` is the honest spelling of the condition: `Versions.jsx` sets it
    * together with the raw `layout.readOnly`, and both exits clear it.
+   *
+   * ALSO SUSPENDED WHILE THE DATABASE PICKER IS UP. That modal means this boot
+   * found no document and does not yet know which dialect to use, so anything
+   * saved before it is answered is a row the user never created — named
+   * `DEFAULT_DIAGRAM_NAME`, carrying whatever `database` the contexts defaulted
+   * to. It was reachable: the picker does not block the remote-control handshake,
+   * and an ADOPTION marks the document dirty on purpose (`adoptDocument` in
+   * ../sync/SyncBridge.jsx), which was enough to mint the junk row while the
+   * question was still on screen.
+   *
+   * THAT PARTICULAR CASE IS NOW CLOSED AT THE SOURCE — the listener above
+   * withdraws the question in the adoption's own commit, so "picker up AND dirty
+   * from a remote apply" no longer renders. This gate stays anyway: it is one
+   * condition, it is the honest statement of the invariant ("don't persist a
+   * document whose dialect nobody has chosen"), and it does not depend on which
+   * writer got there first.
+   *
+   * DEFERRAL, NOT CANCELLATION — the same shape as the `version` gate above.
+   * `saveState` stays SAVING, so the first pass after the modal closes writes the
+   * row with the answer in it. That holds for BOTH ways it closes: on a confirm
+   * this effect re-runs because `save`'s identity changes with the picked
+   * `database`, and on a withdrawal because `showSelectDbModal` is in this effect's
+   * own deps. The picker's own confirm flow never depended on a save happening
+   * while it was open.
    */
   useEffect(() => {
     if (version) return;
+    if (showSelectDbModal) return;
 
     if (saveState !== State.SAVING) return;
 
     save();
-  }, [saveState, version, save]);
+  }, [saveState, version, showSelectDbModal, save]);
 
   useEffect(() => {
     document.title = "Editor | drawDB";
@@ -577,6 +796,28 @@ export default function WorkSpace() {
           setVersion,
         }}
       >
+        {/* Renders nothing. Consumes the /templates "open this template"
+            intent, and must sit INSIDE this provider — its fork path swaps the
+            document through `useLoadDiagram`, which resets `loadedFromGistId`
+            through IdContext. See ./TemplateIntent.jsx. */}
+        <TemplateIntent
+          documentLoaded={documentLoaded}
+          setDiagramId={setId}
+          setTitle={setTitle}
+          loadCurrentDocument={load}
+          /* The intent ended with nothing opened, so the question the boot load
+             swallowed on its behalf becomes ours to ask again. Only when this
+             boot actually had nothing to show: an intent that fails while a real
+             diagram is open must not throw an undismissable modal over it — and
+             `pickerDeferred` is false both when a document loaded and when the
+             backend has since supplied one (see the `onRemoteApplied` listener). */
+          onDropped={() => {
+            if (pickerDeferred) {
+              setPickerDeferred(false);
+              setShowSelectDbModal(true);
+            }
+          }}
+        />
         <ControlPanel
           diagramId={id}
           setDiagramId={setId}
@@ -654,6 +895,10 @@ export default function WorkSpace() {
         title={t("pick_db")}
         okText={t("confirm")}
         visible={showSelectDbModal}
+        /* EXIT 1 of the three (see the `onRemoteApplied` listener above): the user
+           answers the question. Exits 2 and 3 withdraw/suppress it without ever
+           reaching here, which is the point — by then answering it would write a
+           dialect over a document that arrived with its own. */
         onOk={() => {
           if (selectedDb === "") return;
           setDatabase(selectedDb);

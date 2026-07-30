@@ -14,6 +14,23 @@ export {
   tableColorStripHeight,
 } from "@drawdb-mcp/diagram-core";
 
+/**
+ * The name a diagram carries until the user renames it.
+ *
+ * DELIBERATELY NOT TRANSLATED, and there is no `untitled` key in the locales to
+ * translate it with. This is not a label — it is the document's NAME: it is
+ * written to `db.diagrams.name`, offered to the backend, shown in Open/Templates
+ * lists and used to build export filenames. An i18n'd default would make the
+ * stored name depend on the language the tab happened to be in when the row was
+ * created, so a diagram would appear to rename itself when the language changed.
+ *
+ * It lives here because three places minted it independently — and in two
+ * spellings ("Untitled diagram" among them): ../components/Workspace.jsx's
+ * initial title, ControlPanel's delete-diagram reset, and `newDiagramRecord`
+ * (./newDiagram.js).
+ */
+export const DEFAULT_DIAGRAM_NAME = "Untitled Diagram";
+
 export const noteRadius = 3;
 export const noteFold = 24;
 export const darkBgTheme = "#16161A";

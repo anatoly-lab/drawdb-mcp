@@ -80,6 +80,38 @@ export default function SyncBridge() {
    */
   const [handshakeDone, setHandshakeDone] = useState(false);
   const everConnectedRef = useRef(false);
+  /**
+   * Has the CURRENT run of failing handshakes already been reported?
+   *
+   * Latched, not per-attempt: the library reconnects forever with backoff, and a
+   * handshake that fails for a structural reason (an offer the backend's schema
+   * rejects — an unknown `database`, a numeric entity id) fails again on every
+   * one of those attempts. One toast per attempt would be a toast every second
+   * rising to every thirty, permanently. Cleared on the next SUCCESSFUL
+   * handshake, so a later, unrelated failure is reported again.
+   *
+   * A ref rather than state because nothing renders from it, and because it must
+   * survive the connection effect's own teardown — which is precisely what
+   * happens between two attempts.
+   */
+  const handshakeFailedRef = useRef(false);
+  /**
+   * `t`, reachable from the connection effect WITHOUT that effect depending on
+   * it.
+   *
+   * `t`'s identity changes when the language does, and the connection effect is
+   * the one effect in this file that must not re-run for a cosmetic reason: a
+   * re-run tears the transport down and re-offers `openDiagram`, which the
+   * backend answers with `pull` (it already has this session), so the tab adopts
+   * and CLEARS ITS UNDO/REDO STACKS. Losing the user's history because they
+   * switched the UI language is not a trade anybody would make. The repair effect
+   * below can afford `t` in its deps — re-subscribing an error listener costs
+   * nothing — and keeps it for readability.
+   */
+  const tRef = useRef(t);
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
 
   /**
    * Publish the read-only gate's status (./editGuard.js). `<SyncBridge>` is
@@ -330,10 +362,29 @@ export default function SyncBridge() {
         // through a transport that is not installed yet — the two ways a
         // pre-handshake edit is lost.
         setHandshakeDone(true);
+        // The episode is over; a future failure is news again.
+        handshakeFailedRef.current = false;
       } catch (error) {
-        // A failed handshake leaves the transport closed, so the GUI simply
-        // does not sync until the next connect retries it.
+        // A failed handshake leaves the transport closed, so the GUI does not
+        // sync until a later connect retries it.
         console.warn("[SyncBridge] openDiagram failed:", error);
+        // AND IT IS NOT A SILENT STATE. The tab is left read-only AND unable to
+        // swap documents (both gate on the sync status this component
+        // publishes), which from the user's side is an editor that has simply
+        // stopped accepting input — a soft-lock with no cause on screen. The
+        // banner says "connecting", which is true and useless: an offer the
+        // backend's schema rejects will be rejected identically on every retry,
+        // so "connecting" never resolves.
+        //
+        // ONCE PER FAILURE EPISODE, matching the repair path's restraint above
+        // (this file's rule is: coalesce, never spam). `cancelled` is
+        // deliberately NOT consulted — a handshake that failed did so whether or
+        // not its effect has since been torn down, and the tab is left in the
+        // same state either way.
+        if (!handshakeFailedRef.current) {
+          handshakeFailedRef.current = true;
+          Toast.error(tRef.current("diagram_handshake_failed"));
+        }
       }
     })();
 

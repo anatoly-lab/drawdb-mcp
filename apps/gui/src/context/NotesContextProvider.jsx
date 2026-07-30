@@ -109,6 +109,10 @@ export default function NotesContextProvider({ children }) {
         {
           action: Action.ADD,
           element: ObjectType.NOTE,
+          // The note that was created, so REDO restores THIS note (content,
+          // position, size, colour) rather than the default one `addNote(null)`
+          // would build. Full argument in ./AreasContextProvider.jsx.
+          data: createdNote,
           message: t("add_note"),
         },
       ]);

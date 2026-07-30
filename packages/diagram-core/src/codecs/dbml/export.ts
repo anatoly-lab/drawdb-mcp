@@ -11,14 +11,8 @@
 import { Cardinality } from "../../constants.js";
 import { typeMeta } from "../../data/datatypes.js";
 import { isFunction, isKeyword } from "../../data/sql-literals.js";
-import { escapeQuotes } from "../sql/shared.js";
-import type {
-  CodecDiagram,
-  CodecField,
-  CodecRelationship,
-  HasEnums,
-  HasRelationships,
-} from "../types.js";
+import { escapeQuotes, foreignKeyList } from "../sql/shared.js";
+import type { CodecDiagram, CodecField, CodecRelationship, HasEnums } from "../types.js";
 
 // The dangling-relationship diagnostics below are kept verbatim. `console` is
 // present in every runtime this package targets, but it belongs to neither the
@@ -144,10 +138,11 @@ function processType(type: string): string {
   return type.toLowerCase();
 }
 
-export function toDBML(
-  diagram: CodecDiagram & HasEnums & HasRelationships,
-  options: ToDBMLOptions = {},
-): string {
+// Takes either relationship key: the list is resolved with the SQL codecs'
+// shared `foreignKeyList` rule (`references` wins where a caller provides it),
+// so the DBML side panel's `relationships` and the export menu's `references`
+// both work.
+export function toDBML(diagram: CodecDiagram & HasEnums, options: ToDBMLOptions = {}): string {
   const translate: TranslateFn = options.translate ?? ((key) => key);
 
   const generateRelString = (rel: CodecRelationship): string | null => {
@@ -232,7 +227,7 @@ export function toDBML(
             : ""
         }\n}`,
     )
-    .join("\n\n")}\n\n${diagram.relationships
+    .join("\n\n")}\n\n${foreignKeyList(diagram)
     .map((rel) => generateRelString(rel))
     .filter((relStr) => relStr !== null)
     .join("\n\n")}`;

@@ -261,7 +261,7 @@ A `DiagramCoreError` from `apply` propagates out of the tool as-is; `@rekog/mcp-
 
 **Notes on a few non-obvious tools:**
 
-- `export-sql` requires a specific database type. `generic` returns an empty string by design, and only `postgresql` actually produces DDL over MCP — see the `export_sql` gotcha below for why the other five throw.
+- `export-sql` requires a specific database type. All six dialects (`postgresql`, `mysql`, `mariadb`, `sqlite`, `transactsql`, `oraclesql`) produce DDL — including their foreign keys — over MCP; `generic` returns an empty string by design (a generic diagram has no dialect to target).
 - `export-dbml` / `import-dbml` work with any database type.
 - `import-diagram` replaces the current diagram entirely.
 
@@ -333,7 +333,7 @@ For step-through debugging: `npm run start:debug:http` in `apps/backend`, then a
 - **Turborepo cache issues**: delete `.turbo/`.
 - **Entity IDs**: Tables/fields/relationships/enums/types use `nanoid()` string IDs (enums/types since the port of upstream #710/#713; legacy diagrams get IDs back-filled on load/import via `ensureEnumIds`/`ensureTypeIds` from `@drawdb-mcp/diagram-core`). Areas/notes still use numeric array indices (0, 1, 2...) reassigned on every change (`.map((t, i) => ({ ...t, id: i }))`); their MCP handlers still do `parseInt(params.id, 10)`. Enum/type MCP handlers look up by string ID (`e.id === params.id`) - never parseInt those. `updateType`/`deleteType` in `TypesContext` keep a dual-mode shim (numeric = index, string = id) because `TypeField.jsx` still passes indices, same as upstream. The areas/notes index model remains the most common source of "ID not found" bugs.
 - **Error model**: commands don't return a `{success, error}` envelope — a failed command is a thrown/rejected ORPC error; request/response correlation is handled by the ORPC transport (no hand-rolled command IDs).
-- **`export_sql` throws for SQLite/MySQL/MariaDB/MSSQL/Oracle**: preserved upstream bug, not a regression. Those five generators read `diagram.references` only (SQLite reaches it via `getInlineFK`), and the remote-control diagram carries `relationships`. `postgresql` is the one dialect that falls back to `relationships` and therefore works; `generic` returns the empty string by design. Made explicit in `packages/diagram-core/src/codecs/sql/index.ts`.
+- **`export_sql` and the two relationship keys**: the SQL codecs are fed a diagram whose relationship list is called `references` by the GUI export menu and `relationships` by the backend's `DiagramState`. `exportSQL` reconciles the two ONCE, before it dispatches, via `withForeignKeys`/`foreignKeyList` in `packages/diagram-core/src/codecs/sql/shared.ts` — `references` wins wherever a caller provides it (including when it is an empty array, which means "no foreign keys"), otherwise `relationships` is used. Before that normalisation existed, the five non-postgres generators read `diagram.references` and nothing else (SQLite via `getInlineFK`), so `export_sql` over MCP threw for all of them; `postgresql` was the one dialect with its own fallback. Fixed — a new dialect generator should read `diagram.references` and let the entry point normalise, never re-implement the fallback. `toDBML` resolves the two keys through the same helper (it used to read `relationships` only, the mirror-image bug). `generic` still returns the empty string by design.
 
 ## Documentation
 

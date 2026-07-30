@@ -10,18 +10,38 @@
 // `z.string()`). Keeping the shim GUI-side keeps the domain single-meaning —
 // an id is an id. See CLAUDE.md "Common Gotchas".
 
+import { supportsTypes } from "../constants.js";
 import type { DiagramCoreDeps } from "../deps.js";
 import { DiagramCoreError } from "../errors.js";
 import type { OpOf } from "../ops.js";
 import type { DrawDBType, DrawDBTypeField } from "../schemas.js";
-import type { TypesSlice } from "../slices.js";
+import type { DatabaseSlice, TypesSlice } from "../slices.js";
 import { assertUniqueId } from "./duplicate-id.js";
 
-export function applyAddType<S extends TypesSlice>(
+/**
+ * `addType`, gated on the diagram's dialect — same rule, same reasoning and the
+ * same `Partial` slice as `applyAddEnum` (./enums.ts), against `hasTypes`.
+ *
+ * NOTE THE ASYMMETRY IT INHERITS: `generic` HAS types but NOT enums, because
+ * that is what upstream's `databases` table declares (only `hasTypes: true`).
+ * So `addType` on a generic diagram succeeds while `addEnum` on the same
+ * diagram is refused. Odd, but it is the GUI's own behaviour — its side panel
+ * shows a Types tab and no Enums tab for generic — and the core following a
+ * different rule than the editor is the worse failure.
+ */
+export function applyAddType<S extends TypesSlice & Partial<DatabaseSlice>>(
   state: S,
   op: OpOf<"addType">,
   deps: DiagramCoreDeps,
 ): { state: S; result: DrawDBType } {
+  if (state.database !== undefined && !supportsTypes(state.database)) {
+    throw new DiagramCoreError(
+      "UNSUPPORTED",
+      `Custom types are not supported by database "${state.database}"`,
+      { database: state.database },
+    );
+  }
+
   // MATERIALIZED ADD: non-null `data` means "append this exact type". Same as
   // enums — nanoid string ids, so no index constraint and no minting.
   // Id guarded like every verbatim append — rationale in ./duplicate-id.ts.
@@ -42,6 +62,12 @@ export function applyAddType<S extends TypesSlice>(
   return { state: { ...state, types: [...state.types, created] }, result: created };
 }
 
+/**
+ * NOT GATED ON THE DIALECT, on purpose — both here and in `applyDeleteType`.
+ * Same reasoning as ./enums.ts: adoption paths can still seed types a dialect
+ * refuses, and cleanup must not be gated behind the capability that made them
+ * unwelcome.
+ */
 export function applyUpdateType<S extends TypesSlice>(
   state: S,
   op: OpOf<"updateType">,

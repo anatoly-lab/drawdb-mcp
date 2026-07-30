@@ -5,16 +5,24 @@
   "description": "End-to-end tests for drawdb-mcp running against Docker image",
   "scripts": {
     "test": "jest --config jest.config.js",
-    "test:ci": "jest --config jest.config.js --forceExit"
+    "test:ci": "jest --config jest.config.js --forceExit",
+    "lint": "eslint \"specs/**/*.ts\" \"helpers/**/*.ts\" \"setup/**/*.ts\" --fix"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@modelcontextprotocol/inspector": "^0.22.0",
     "@types/jest": "^30.0.0",
     "@types/node": "^26.1.0",
+    "eslint": "^10.6.0",
+    "eslint-config-prettier": "^10.1.8",
+    "eslint-plugin-prettier": "^5.5.6",
+    "globals": "^17.7.0",
     "jest": "^30.4.2",
     "playwright": "^1.61.1",
+    "prettier": "^3.9.4",
     "testcontainers": "^12.0.4",
     "ts-jest": "^29.4.11",
-    "typescript": "^6.0.3"
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.62.1"
   }
 }

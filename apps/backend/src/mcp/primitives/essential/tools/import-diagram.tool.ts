@@ -4,6 +4,7 @@ import type { Context } from "@rekog/mcp-nest";
 import { z } from "zod";
 import { DrawDBClientService } from "@/drawdb";
 import { DiagramStateService } from "@/diagram-state";
+import { describeDroppedRelationships, describeResolvedAway } from "./import-warnings";
 
 @Injectable()
 export class ImportDiagramTool {
@@ -48,7 +49,16 @@ export class ImportDiagramTool {
       await context.reportProgress({ progress: 30, total: 100 });
 
       const clearCurrent = input.clearCurrent ?? true;
-      await this.diagramState.apply({ type: "importDiagram", diagram, clearCurrent });
+      // `applyWithMeta`, not `apply`: the op's RESULT is repair meta
+      // (`ImportDiagramResult`) naming the relationships normalisation had to
+      // discard. `apply` throws that away, and a silent drop of foreign keys is
+      // exactly the failure the meta exists to prevent.
+      const { result } = await this.diagramState.applyWithMeta({
+        type: "importDiagram",
+        diagram,
+        clearCurrent,
+      });
+      const state = this.diagramState.getState();
 
       // Push the RESULTING state, not the caller's payload, and always with
       // `clearCurrent: true`. Two reasons:
@@ -59,25 +69,38 @@ export class ImportDiagramTool {
       //     state, which is not necessarily what the GUI is holding. Shipping
       //     the merged result as a replacement is the only push that lands the
       //     GUI on the same document.
-      await this.drawdbClient.push("importDiagram", {
-        diagram: this.diagramState.getState(),
-        clearCurrent: true,
-      });
+      await this.drawdbClient.push("importDiagram", { diagram: state, clearCurrent: true });
 
       await context.reportProgress({ progress: 100, total: 100 });
 
       this.logger.log("Diagram imported successfully");
 
+      // Counts off the COMMITTED STATE and one warning per divergence — the
+      // rule, and why the payload's own counts cannot do this job, is documented
+      // once in ./import-warnings.ts.
+      const remedy =
+        'Import onto a postgresql diagram (or set "database": "postgresql" in the payload) to keep them.';
+      const warnings = [
+        ...describeDroppedRelationships(result.droppedRelationships),
+        ...describeResolvedAway("enum", diagram.enums, state.enums, state.database, remedy),
+        ...describeResolvedAway("custom type", diagram.types, state.types, state.database, remedy),
+      ];
+
       return {
         success: true,
         message: "Diagram imported successfully",
         imported: {
-          database: diagram.database,
-          tableCount: diagram.tables?.length || 0,
-          relationshipCount: diagram.relationships?.length || 0,
-          noteCount: diagram.notes?.length || 0,
-          areaCount: diagram.areas?.length || 0,
+          // The EFFECTIVE dialect, which is not always the payload's: a
+          // clear-mode import with no `database` key lands on `generic`.
+          database: state.database,
+          tableCount: state.tables.length,
+          relationshipCount: state.relationships.length,
+          noteCount: state.notes.length,
+          areaCount: state.areas.length,
+          enumCount: state.enums.length,
+          typeCount: state.types.length,
         },
+        ...(warnings.length > 0 ? { warnings } : {}),
       };
     } catch (error) {
       this.logger.error("Failed to import diagram", error);

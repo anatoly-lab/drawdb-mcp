@@ -277,14 +277,30 @@ const en = {
     upload_file: "Upload file",
     show_comments: "Show comments",
     diagram_sync_failed: "Diagram sync with the AI assistant failed",
+    diagram_handshake_failed:
+      "Couldn't sync this diagram with the AI backend - editing stays paused until it succeeds. Reloading the page retries it.",
     sync_connecting:
       "Connecting to the AI backend - editing is paused until the diagram is in sync.",
     sync_disconnected:
       "Disconnected from the AI backend, reconnecting - editing is paused until the diagram is back in sync.",
     sync_kicked:
       "Connection taken over by another tab/window - editing is paused. Reload this page to take control.",
-    read_only_no_swap:
-      "Read-only while disconnected — cannot switch diagrams",
+    read_only_no_swap: "Read-only while disconnected — cannot switch diagrams",
+    templates: "Templates",
+    opening_template: "Opening template...",
+    template_open_timed_out:
+      "Couldn't open the template - the editor never finished syncing with the AI backend.",
+    // The connection dropped WHILE the template was being opened for editing, so
+    // the tab gave the template row up rather than risk autosaving a
+    // post-reconnect document into it. English only, like the two above.
+    template_kept_as_copy:
+      "Lost connection while opening the template - the template was NOT modified. Your changes will be saved as a new diagram.",
+    // The two SILENT LOSSES of a whole-document load, reported once per load by
+    // ../../utils/importWarnings.js. English only, like the sync strings above.
+    relationships_dropped_on_load:
+      "{{count}} relationship(s) couldn't be resolved and were not loaded - their endpoints name a table or field the document doesn't contain.",
+    enums_dropped_on_import:
+      "{{count}} enum(s) were not imported: the open diagram's database ({{database}}) doesn't model enums.",
   },
 };
 

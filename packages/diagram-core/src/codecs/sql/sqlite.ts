@@ -3,14 +3,22 @@
 // `typeMeta(db, t)` and `!` where strict indexing needs it (identical JS).
 
 import { typeMeta } from "../../data/datatypes.js";
-import type { CodecDiagram, HasReferences } from "../types.js";
+import type { CodecDiagram } from "../types.js";
 import { exportFieldComment, getInlineFK, parseDefault } from "./shared.js";
 
-// `HasReferences` comes from `getInlineFK`, which reads that key only.
-export function toSqlite(diagram: CodecDiagram & HasReferences): string {
+// Takes either relationship key: this generator never reads one itself, and
+// `getInlineFK` resolves them through the shared `foreignKeyList` rule.
+export function toSqlite(diagram: CodecDiagram): string {
   return diagram.tables
     .map((table) => {
       const inlineFK = getInlineFK(table, diagram);
+      // The FK block needs a comma between it and whatever precedes it inside
+      // the CREATE TABLE — the PRIMARY KEY clause when there is one, otherwise
+      // the last column. UPSTREAM BUG FIXED: this separator used to be emitted
+      // inside the PRIMARY KEY branch only, so a table with a foreign key and
+      // no primary key ran the two together (`"author_id" INT\tFOREIGN KEY`),
+      // which is not valid DDL.
+      const inlineFKSeparator = inlineFK === "" ? "" : ",\n";
       return `${
         table.comment === "" ? "" : `/* ${table.comment} */\n`
       }CREATE TABLE IF NOT EXISTS "${table.name}" (\n${table.fields
@@ -31,8 +39,8 @@ export function toSqlite(diagram: CodecDiagram & HasReferences): string {
           ? `,\n\tPRIMARY KEY(${table.fields
               .filter((f) => f.primary)
               .map((f) => `"${f.name}"`)
-              .join(", ")})${inlineFK !== "" ? ",\n" : ""}`
-          : ""
+              .join(", ")})${inlineFKSeparator}`
+          : inlineFKSeparator
       }${inlineFK}\n);\n${table.indices
         .map(
           (i) =>

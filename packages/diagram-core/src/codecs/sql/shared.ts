@@ -5,7 +5,34 @@
 import { DB } from "../../constants.js";
 import { typeMeta } from "../../data/datatypes.js";
 import { isFunction, isKeyword } from "../../data/sql-literals.js";
-import type { CodecDiagram, CodecTable, HasReferences } from "../types.js";
+import type { CodecDiagram, CodecRelationship, CodecTable, HasReferences } from "../types.js";
+
+/**
+ * THE ONE FALLBACK RULE for "which key holds this diagram's relationship list".
+ *
+ * The codecs are fed two different names for the same list: the GUI export menu
+ * sends `references`, the backend's `DiagramState` sends `relationships`.
+ * `toPostgres` always coped (`references || relationships`); this generalises
+ * that single expression so every dialect shares it instead of copying it.
+ *
+ * THE INVARIANT: an EMPTY `references` array is an answer — "this caller has no
+ * foreign keys" — not a miss; only an ABSENT `references` falls through to
+ * `relationships`. (`||` and `??` agree on every input the types permit; the
+ * operator is not the point.)
+ */
+export function foreignKeyList(diagram: CodecDiagram): CodecRelationship[] {
+  return diagram.references || diagram.relationships || [];
+}
+
+/**
+ * A diagram guaranteed to carry `references`, whatever key its caller used.
+ *
+ * `exportSQL` normalises ONCE with this so the six ported generators can keep
+ * reading `diagram.references` exactly as upstream wrote them.
+ */
+export function withForeignKeys(diagram: CodecDiagram): CodecDiagram & HasReferences {
+  return { ...diagram, references: foreignKeyList(diagram) };
+}
 
 export function parseDefault(
   field: { default: string; type: string },
@@ -40,23 +67,29 @@ export function exportFieldComment(comment: string): string {
 /**
  * SQLite/generic inline FOREIGN KEY clauses for `table`.
  *
- * QUIRK PRESERVED: reads `obj.references` only (never `relationships`) — hence
- * the `HasReferences` requirement — and dereferences the end table without a
- * guard, so a dangling relationship throws, exactly as before.
+ * Reads the relationship list through `foreignKeyList`, so a caller may hand it
+ * either key (`references` wins).
+ *
+ * A DANGLING relationship — one naming a table or field that is not in the
+ * diagram — is SKIPPED, which is what the five ALTER-TABLE dialects have always
+ * done (`if (!startTable || !endTable) return null`). This used to dereference
+ * the end table unguarded and throw instead, so `export_sql` could fail for
+ * SQLite alone on a diagram the others exported fine.
  */
-export function getInlineFK(table: CodecTable, obj: CodecDiagram & HasReferences): string {
+export function getInlineFK(table: CodecTable, obj: CodecDiagram): string {
   const fks: string[] = [];
-  obj.references.forEach((r) => {
-    if (r.startTableId === table.id) {
-      fks.push(
-        `\tFOREIGN KEY ("${table.fields.find((f) => f.id === r.startFieldId)?.name}") REFERENCES "${
-          obj.tables.find((t) => t.id === r.endTableId)?.name
-        }"("${
-          obj.tables.find((t) => t.id === r.endTableId)!.fields.find((f) => f.id === r.endFieldId)
-            ?.name
-        }")\n\tON UPDATE ${r.updateConstraint.toUpperCase()} ON DELETE ${r.deleteConstraint.toUpperCase()}`,
-      );
-    }
+  foreignKeyList(obj).forEach((r) => {
+    if (r.startTableId !== table.id) return;
+
+    const startField = table.fields.find((f) => f.id === r.startFieldId);
+    const endTable = obj.tables.find((t) => t.id === r.endTableId);
+    const endField = endTable?.fields.find((f) => f.id === r.endFieldId);
+
+    if (!startField || !endTable || !endField) return;
+
+    fks.push(
+      `\tFOREIGN KEY ("${startField.name}") REFERENCES "${endTable.name}"("${endField.name}")\n\tON UPDATE ${r.updateConstraint.toUpperCase()} ON DELETE ${r.deleteConstraint.toUpperCase()}`,
+    );
   });
   return fks.join(",\n");
 }

@@ -2,20 +2,18 @@ import { Image, Input, Modal as SemiUIModal, Spin, Toast } from "@douyinfe/semi-
 import { saveAs } from "file-saver";
 import { Parser } from "node-sql-parser";
 import { Parser as OracleParser } from "oracle-sql-parser";
-import { useContext, useState } from "react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { DB, MODAL, STATUS, State } from "../../../data/constants";
+import { DB, MODAL, STATUS } from "../../../data/constants";
 import { databases } from "../../../data/databases";
-import { db } from "../../../data/db";
-import { newDiagramRecord } from "../../../data/newDiagram";
 import {
   useAreas,
+  useCreateDiagram,
   useDiagram,
   useEnums,
   useLayout,
+  useLoadDiagram,
   useNotes,
-  useSaveState,
-  useTasks,
   useTransform,
   useTypes,
   useUndoRedo,
@@ -25,7 +23,10 @@ import { importSQL } from "../../../utils/importSQL";
 import { ensureEnumIds, ensureTypeIds } from "@drawdb-mcp/diagram-core";
 import { getModalTitle, getModalWidth, getOkText } from "../../../utils/modalData";
 import { submitDocument } from "../../../sync/ops";
-import { canEdit } from "../../../sync/editGuard";
+import { reIndex } from "../../../data/newDiagram";
+import { resolveEnumsTypes } from "../../../utils/enumsTypes";
+import { warnDroppedEnums, warnDroppedRelationships } from "../../../utils/importWarnings";
+import { normalizeDiagramIds } from "../../../utils/normalizeIds";
 import CodeEditor from "../../CodeEditor";
 import ImportDiagram from "./ImportDiagram";
 import ImportSource from "./ImportSource";
@@ -35,7 +36,6 @@ import Open from "./Open";
 import Rename from "./Rename";
 import SetTableWidth from "./SetTableWidth";
 import Share from "./Share";
-import { IdContext } from "../../../context/IdContext";
 
 const extensionToLanguage = {
   md: "markdown",
@@ -65,20 +65,22 @@ export default function Modal({
   importFrom,
 }) {
   const { t, i18n } = useTranslation();
-  const { setGistId, setLoadedFromGistId } = useContext(IdContext);
   // The collection VALUES are read as well as written: the DOC ops below ship
   // all seven keys, including the ones a given import path does not touch.
-  const { tables, relationships, setTables, setRelationships, database, setDatabase } =
-    useDiagram();
+  const { tables, relationships, setTables, setRelationships, database } = useDiagram();
   const { notes, setNotes } = useNotes();
   const { areas, setAreas } = useAreas();
   const { types, setTypes } = useTypes();
   const { enums, setEnums } = useEnums();
-  const { setTasks } = useTasks();
   const { setTransform } = useTransform();
   const { setUndoStack, setRedoStack } = useUndoRedo();
-  const { setSaveState } = useSaveState();
   const { layout } = useLayout();
+  // The document swap, shared with ControlPanel's File > Open Recent. See
+  // ../../../hooks/useLoadDiagram.js.
+  const loadDiagram = useLoadDiagram({ setDiagramId, setTitle });
+  // File > New's create-then-open, shared with the /templates FORK intent. See
+  // ../../../hooks/useCreateDiagram.js.
+  const createNewDiagram = useCreateDiagram({ setDiagramId, setTitle });
   const [uncontrolledTitle, setUncontrolledTitle] = useState(title);
   const [uncontrolledLanguage, setUncontrolledLanguage] = useState(i18n.language);
   const [importSource, setImportSource] = useState({
@@ -100,111 +102,71 @@ export default function Modal({
   const [saveAsTitle, setSaveAsTitle] = useState(title);
 
   const overwriteDiagram = () => {
-    setTables(importData.tables);
-    setRelationships(importData.relationships);
-    setAreas(importData.subjectAreas ?? []);
-    setNotes(importData.notes ?? []);
+    // ID NORMALISATION FIRST, before anything reaches a context or the wire.
+    // A JSON/DDB file can carry the pre-nanoid id model (numbers on tables,
+    // fields and relationships) and nothing upstream has rejected it: the
+    // validation in ./ImportDiagram.jsx only checks that endpoints resolve
+    // WITHIN the file, which numeric ids do perfectly well. Left alone, the
+    // backend's own `importDiagram` normalisation mints strings for them and the
+    // two sides end up holding different ids for the same tables — so the user's
+    // next edit is rejected and the repair pull replaces their document. See
+    // ../../../utils/normalizeIds.js.
+    //
+    // BACK-FILL: a file exported by a current build already carries nanoids and
+    // must keep them, so only the illegal ids change.
+    const {
+      tables: nextTables,
+      relationships: nextRelationships,
+      droppedRelationships,
+    } = normalizeDiagramIds(importData);
+    // ./ImportDiagram.jsx's own validation rejects a JSON/DDB file whose endpoints
+    // do not resolve, so on that path this is belt-and-braces. The DBML path has
+    // no such check, and neither has anything to say about a MIXED-quoting file
+    // (numeric table `id: 0`, string `startTableId: "0"`) which that validator
+    // passes and this normalisation drops. See ../../../utils/importWarnings.js.
+    warnDroppedRelationships(droppedRelationships);
+    // AREAS AND NOTES ARE RE-INDEXED, because their `id` IS their array index and
+    // an imported file is under no obligation to agree: ids `[0, 2, 5]` are taken
+    // as three entities at 0..2 whose `id` fields lie, and `deleteArea`/
+    // `updateArea` index straight into the array (`areas[id]`) — so the user
+    // deletes the wrong area, or nothing. Nothing upstream checks this: the
+    // validation in ./ImportDiagram.jsx only looks at relationship endpoints. See
+    // ../../../data/newDiagram.js, which does the same for a forked template.
+    const nextAreas = reIndex(importData.subjectAreas);
+    const nextNotes = reIndex(importData.notes);
+    setTables(nextTables);
+    setRelationships(nextRelationships);
+    setAreas(nextAreas);
+    setNotes(nextNotes);
     if (importData.title) {
       setTitle(importData.title);
     }
-    // `ensureEnumIds`/`ensureTypeIds` MINT ids, so they run once and the same
-    // arrays feed both the setter and the DOC op below.
-    let nextEnums = enums;
-    let nextTypes = types;
-    if (databases[database].hasEnums && importData.enums) {
-      nextEnums = ensureEnumIds(importData.enums);
-      setEnums(nextEnums);
-    }
-    if (databases[database].hasTypes && importData.types) {
-      nextTypes = ensureTypeIds(importData.types);
-      setTypes(nextTypes);
-    }
+    // Anything the imported file does not carry becomes EMPTY, never the outgoing
+    // diagram's — see ../../../utils/enumsTypes.js. This is an overwrite (the
+    // modal's own banner warns as much) and the collections above already
+    // replace-or-empty the same way.
+    //
+    // Keyed off the CURRENT `database`, which is the only dialect this path can
+    // target: `ImportDiagram.jsx` refuses a JSON/DDB file whose database does not
+    // match the open diagram's.
+    const { enums: nextEnums, types: nextTypes } = resolveEnumsTypes(database, importData);
+    // AND THE DBML ASYMMETRY IS CLOSED. A DBML file names no dialect, so it lands
+    // under the OPEN diagram's — and a dialect without enum support drops the
+    // file's `enum` blocks on the way in. The MCP tool doing the same import
+    // (`import_dbml`) has always reported that as a warning; this path was the one
+    // place it happened in silence. One toast per import, never one per enum.
+    warnDroppedEnums(importData.enums, nextEnums, databases[database].name);
+    setEnums(nextEnums);
+    setTypes(nextTypes);
     submitDocument({
       database,
-      tables: importData.tables,
-      relationships: importData.relationships,
-      areas: importData.subjectAreas ?? [],
-      notes: importData.notes ?? [],
+      tables: nextTables,
+      relationships: nextRelationships,
+      areas: nextAreas,
+      notes: nextNotes,
       enums: nextEnums,
       types: nextTypes,
     });
-  };
-
-  const loadDiagram = async (id) => {
-    await db.diagrams
-      .get(id)
-      .then((diagram) => {
-        if (diagram) {
-          // THE GATE IS RE-CHECKED HERE, AFTER THE AWAIT.
-          //
-          // The entry point already refused to start this swap while the tab
-          // is read-only, but Dexie sits between that check and the setters
-          // below, and the socket can drop inside that window. A swap that
-          // proceeds then HALF-APPLIES: the guarded setters (`setTables` and
-          // friends) become silent no-ops while `setDiagramId`, `setTitle`,
-          // `setTransform` and `window.name` — plain state no gate touches —
-          // still land. The editor ends up holding this diagram's identity
-          // with the previous diagram's content, and the next autosave writes
-          // that content into this row. See ../../../sync/editGuard.js
-          // ("Document SWAPS are BLOCKED UPSTREAM"): the module-level
-          // predicate is what has to be asked, because `layout.readOnly` is
-          // React state this closure may be holding a stale copy of.
-          if (!canEdit()) {
-            Toast.error(t("read_only_no_swap"));
-            return;
-          }
-          const dbType = diagram.database || DB.GENERIC;
-          setDatabase(dbType);
-          setDiagramId(diagram.id);
-          setTitle(diagram.name);
-          setTables(diagram.tables);
-          setRelationships(diagram.references);
-          setAreas(diagram.areas);
-          setNotes(diagram.notes);
-          setTasks(diagram.todos ?? []);
-          setGistId(diagram.gistId ?? "");
-          // Per-document state that autosave writes back on every tick, so it
-          // has to be swapped with the document rather than left pointing at
-          // the outgoing one — a stale value makes `?shareId=` resolve to the
-          // wrong row (see Workspace's `db.diagrams.get({ loadedFromGistId })`).
-          setLoadedFromGistId(diagram.loadedFromGistId ?? "");
-          setTransform({
-            pan: diagram.pan,
-            zoom: diagram.zoom,
-          });
-          setUndoStack([]);
-          setRedoStack([]);
-          // `ensureTypeIds`/`ensureEnumIds` MINT ids, so they run once and the
-          // same arrays feed both the setter and the DOC op below. A target
-          // database WITHOUT enum/type support gets empty arrays rather than
-          // the outgoing diagram's: falling through to the context values used
-          // to ship the previous diagram's enums in the DOC op, so the backend
-          // - and every MCP read of it - kept reporting entities the
-          // swapped-in diagram never had.
-          const nextTypes = databases[dbType].hasTypes ? ensureTypeIds(diagram.types) : [];
-          const nextEnums = databases[dbType].hasEnums ? ensureEnumIds(diagram.enums) : [];
-          setTypes(nextTypes);
-          setEnums(nextEnums);
-          submitDocument({
-            database: dbType,
-            tables: diagram.tables,
-            relationships: diagram.references,
-            areas: diagram.areas,
-            notes: diagram.notes,
-            enums: nextEnums,
-            types: nextTypes,
-          });
-          window.name = `d ${diagram.id}`;
-          setSaveState(State.SAVING);
-        } else {
-          window.name = "";
-          Toast.error(t("didnt_find_diagram"));
-        }
-      })
-      .catch((error) => {
-        console.log(error);
-        Toast.error(t("didnt_find_diagram"));
-      });
   };
 
   const parseSQLAndLoadDiagram = () => {
@@ -233,7 +195,41 @@ export default function Modal({
     }
 
     try {
-      const diagramData = importSQL(ast, database === DB.GENERIC ? importDb : database, database);
+      const parsed = importSQL(ast, database === DB.GENERIC ? importDb : database, database);
+      // ID NORMALISATION ONCE, HERE, BEFORE EITHER BRANCH — and before anything
+      // reaches a context or `submitDocument`. See
+      // ../../../utils/normalizeIds.js for why an id that stays non-string costs
+      // the user their document.
+      //
+      // The importers mostly mint nanoids already, but "mostly" is not an
+      // invariant anyone can rely on: they are six hand-written AST walkers, one
+      // per dialect, and each computes relationship endpoints from a different
+      // corner of a different parser's output. Normalising the parse result
+      // wholesale means this path cannot be broken by a single importer getting
+      // an endpoint wrong, and it costs one pass over the tables.
+      //
+      // SELF-CONTAINED, which is what makes strict (drop-on-miss) endpoint
+      // resolution correct even for the MERGE branch below: every importer
+      // resolves its references against the tables IT parsed
+      // (`tables.find(t => t.name === ...)` over its own array), so no imported
+      // relationship can legitimately point at a table the open diagram holds.
+      // An endpoint that misses the maps refers to nothing that will exist —
+      // exactly the reading the backend takes for the resulting `clearCurrent`
+      // DOC op — so dropping it keeps the two sides identical.
+      const {
+        tables: importedTables,
+        relationships: importedRelationships,
+        droppedRelationships,
+      } = normalizeDiagramIds(parsed);
+      // An importer that computed an endpoint wrong loses that foreign key, and
+      // the canvas cannot show what is not there. Said out loud, for both branches
+      // — see ../../../utils/importWarnings.js.
+      warnDroppedRelationships(droppedRelationships);
+      const diagramData = {
+        ...parsed,
+        tables: importedTables,
+        relationships: importedRelationships,
+      };
 
       // Both branches feed one DOC op. `ensureTypeIds`/`ensureEnumIds` MINT
       // ids, so each runs once and its result is reused by the setter and the
@@ -250,32 +246,43 @@ export default function Modal({
         nextRelationships = diagramData.relationships;
         setTables(nextTables);
         setRelationships(nextRelationships);
-        if (databases[database].hasTypes) {
-          nextTypes = ensureTypeIds(diagramData.types);
-          setTypes(nextTypes);
-        }
-        if (databases[database].hasEnums) {
-          nextEnums = ensureEnumIds(diagramData.enums);
-          setEnums(nextEnums);
-        }
+        // OVERWRITE: same rule as every other whole-document load, so an
+        // unsupported dialect ends up with nothing rather than with the
+        // outgoing diagram's enums/types (../../../utils/enumsTypes.js).
+        // The MERGE branch below deliberately keeps its fall-through — there
+        // the existing entities are the ones being merged INTO.
+        ({ enums: nextEnums, types: nextTypes } = resolveEnumsTypes(database, diagramData));
+        // ...and the same silent enum loss as the file import, reachable here too:
+        // a GENERIC open diagram parses the source as `importDb`, so a PostgreSQL
+        // script's `CREATE TYPE ... AS ENUM` is parsed into `enums` and then
+        // emptied, because `generic` does not model them. Only the OVERWRITE branch
+        // needs it — the merge branch below never resolves, it appends under a
+        // `hasEnums` check. See ../../../utils/importWarnings.js.
+        warnDroppedEnums(diagramData.enums, nextEnums, databases[database].name);
+        setTypes(nextTypes);
+        setEnums(nextEnums);
         setTransform((prev) => ({ ...prev, pan: { x: 0, y: 0 } }));
         nextNotes = [];
         nextAreas = [];
         setNotes(nextNotes);
         setAreas(nextAreas);
       } else {
+        // PLAIN CONCATENATION, no renumbering. This used to end with
+        // `.map((r, i) => ({ ...r, id: i }))`, which was two bugs in one line:
+        // it stamped NUMERIC ids onto the imported relationships, and it
+        // REWROTE the ids of the relationships the open diagram already had —
+        // the ones the backend is tracking. Every one of those became an entity
+        // the backend has never heard of, so the next time the user touched a
+        // pre-existing relationship the op was rejected and the repair pull threw
+        // the merge away.
+        //
+        // Nothing needs renumbering now: `normalizeDiagramIds` above gave the
+        // imported half fresh nanoids with its endpoints re-pointed, and nanoids
+        // do not collide with the existing half's.
         nextTables = [...tables, ...diagramData.tables];
-        nextRelationships = [...relationships, ...diagramData.relationships].map((r, i) => ({
-          ...r,
-          id: i,
-        }));
+        nextRelationships = [...relationships, ...diagramData.relationships];
         setTables((prev) => [...prev, ...diagramData.tables]);
-        setRelationships((prev) =>
-          [...prev, ...diagramData.relationships].map((r, i) => ({
-            ...r,
-            id: i,
-          })),
-        );
+        setRelationships((prev) => [...prev, ...diagramData.relationships]);
         if (databases[database].hasTypes && diagramData.types.length) {
           const importedTypes = ensureTypeIds(diagramData.types);
           nextTypes = [...types, ...importedTypes];
@@ -309,57 +316,6 @@ export default function Modal({
     }
   };
 
-  /**
-   * A new diagram is minted in Dexie and then OPENED, rather than handed to a
-   * fresh tab as `window.name = "lt <id>"`. A second tab would kick this one
-   * off the remote-control socket and then adopt the backend's existing
-   * diagram, so "new" showed the old chart in a new window.
-   *
-   * Going through `loadDiagram` is what keeps it a single document swap: it is
-   * the one path that ships the swapped-in document to the backend, clears the
-   * undo/redo stacks and rewrites `window.name`. The OUTGOING diagram is left
-   * in Dexie untouched — autosave has been writing it all along — so it stays
-   * reachable from Open, exactly as it does when Open swaps documents.
-   *
-   * Template id 0 (the modal's "Blank" tile) and the unselected -1 both mean
-   * blank; `db.templates` ids start at 1.
-   *
-   * `blankDatabase` only reaches a blank diagram — a template carries its own
-   * dialect, which is why the modal hides the picker while one is selected.
-   *
-   * `db.diagrams.add` below mints a fresh row with the newest `lastModified`,
-   * so a fresh tab would boot straight into it (`Workspace.jsx` loads
-   * `orderBy("lastModified").last()`) if it were left behind empty. The gate
-   * is therefore checked TWICE before `loadDiagram` ever runs:
-   *  1. Before `add`, after the `templates.get` await (a read, so nothing to
-   *     clean up if it bails here — no row exists yet).
-   *  2. After `add` resolves, because that await reopens the same
-   *     drop-the-socket-mid-await window the first check just closed. This
-   *     time the row DOES exist, so bailing deletes it — purely local
-   *     IndexedDB cleanup, not a synced or gated action.
-   * `loadDiagram` re-checks a third time after its own Dexie await (~line
-   * 152), for the same reason — see the comment there. That check is not
-   * covered by the cleanup above (it fires after this function has already
-   * handed off), so it stays the cheap, already-accepted half of the trade:
-   * an orphan row, visible from Open, empty, harmless.
-   */
-  const createNewDiagram = async (templateId, blankDatabase) => {
-    const template = templateId > 0 ? await db.templates.get(templateId) : null;
-    if (!canEdit()) {
-      Toast.error(t("read_only_no_swap"));
-      return;
-    }
-    const newId = await db.diagrams.add(newDiagramRecord(template, blankDatabase));
-    if (!canEdit()) {
-      // The row above was just minted by this same function — deleting it
-      // is purely local cleanup, not a synced or gated action.
-      await db.diagrams.delete(newId);
-      Toast.error(t("read_only_no_swap"));
-      return;
-    }
-    await loadDiagram(newId);
-  };
-
   const getModalOnOk = async () => {
     switch (modal) {
       case MODAL.IMG:
@@ -387,7 +343,16 @@ export default function Modal({
         return;
       case MODAL.OPEN:
         if (selectedDiagramId === 0) return;
-        loadDiagram(selectedDiagramId);
+        // NOT awaited — `setModal` has to close this dialog in the same tick, as
+        // it always has. But the swap's own failures are handled: since the
+        // `didnt_find_diagram` catch was narrowed to the Dexie READ, a throw from
+        // the swap body rejects, and without this it would die as an unhandled
+        // rejection with the modal cheerfully closed. Same shape as MODAL.NEW's
+        // handler below.
+        loadDiagram(selectedDiagramId).catch((error) => {
+          console.log(error);
+          Toast.error(t("oops_smth_went_wrong"));
+        });
         setModal(MODAL.NONE);
         return;
       case MODAL.RENAME:

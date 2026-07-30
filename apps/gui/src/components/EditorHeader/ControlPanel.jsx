@@ -1,4 +1,4 @@
-import { useContext, useState } from "react";
+import { useState } from "react";
 import {
   IconCaretdown,
   IconChevronRight,
@@ -46,11 +46,10 @@ import {
   IMPORT_FROM,
   noteWidth,
   pngExportPixelRatio,
+  DEFAULT_DIAGRAM_NAME,
 } from "../../data/constants";
 import jsPDF from "jspdf";
 import { useHotkeys } from "react-hotkeys-hook";
-import { Validator } from "jsonschema";
-import { areaSchema, noteSchema, tableSchema } from "../../data/schemas";
 import { db } from "../../data/db";
 import {
   useLayout,
@@ -64,12 +63,12 @@ import {
   useNotes,
   useAreas,
   useEnums,
+  useDiagramIds,
   useFullscreen,
-  useTasks,
+  useLoadDiagram,
 } from "../../hooks";
 import { enterFullscreen, exitFullscreen } from "../../utils/fullscreen";
 import { submitDerivedCollection, submitDocument } from "../../sync/ops";
-import { canEdit } from "../../sync/editGuard";
 import { resolveMcpUrl } from "../../remote-control/ws";
 
 // Build-time constant (env-derived only); null when the MCP URL is unknown.
@@ -84,10 +83,13 @@ import { databases } from "../../data/databases";
 import { jsonToMermaid } from "../../utils/exportAs/mermaid";
 import { isRtl } from "../../i18n/utils/rtl";
 import { jsonToDocumentation } from "../../utils/exportAs/documentation";
-import { IdContext } from "../../context/IdContext";
 import { socials } from "../../data/socials";
 import { exportSavedData } from "../../utils/exportSavedData";
-import { ensureEnumIds, ensureTypeIds } from "@drawdb-mcp/diagram-core";
+import {
+  classifyClipboardEntity,
+  cloneIndexedForInsert,
+  cloneTableForInsert,
+} from "../../utils/copyPaste";
 import { nanoid } from "nanoid";
 import { getTableHeight } from "../../utils/utils";
 import { deleteFromCache, STORAGE_KEY } from "../../utils/cache";
@@ -136,7 +138,6 @@ export default function ControlPanel({
     deleteRelationship,
     updateRelationship,
     database,
-    setDatabase,
   } = useDiagram();
   const { enums, setEnums, deleteEnum, addEnum, updateEnum } = useEnums();
   const { types, addType, deleteType, updateType, setTypes } = useTypes();
@@ -146,7 +147,7 @@ export default function ControlPanel({
   const { selectedElement, setSelectedElement } = useSelect();
   const { transform, setTransform } = useTransform();
   const { t, i18n } = useTranslation();
-  const { version, gistId, setGistId, setLoadedFromGistId } = useContext(IdContext);
+  const { version, gistId, setGistId } = useDiagramIds();
   const navigate = useNavigate();
 
   const invertLayout = (component) =>
@@ -358,9 +359,15 @@ export default function ControlPanel({
       if (a.element === ObjectType.TABLE) {
         addTable(a.data, false);
       } else if (a.element === ObjectType.AREA) {
-        addArea(null, false);
+        // RE-ADD THE RECORDED AREA, like every other branch here. This used to
+        // pass `null`, which builds a DEFAULT area — so redoing an add gave back
+        // a differently named, positioned and coloured area than the one that was
+        // undone. The entity is on the entry now (see
+        // ../../context/AreasContextProvider.jsx); `?? null` keeps an entry
+        // written before that change on the old behaviour instead of throwing.
+        addArea(a.data ?? null, false);
       } else if (a.element === ObjectType.NOTE) {
-        addNote(null, false);
+        addNote(a.data ?? null, false);
       } else if (a.element === ObjectType.RELATIONSHIP) {
         addRelationship(a.data, false);
       } else if (a.element === ObjectType.TYPE) {
@@ -662,103 +669,143 @@ export default function ControlPanel({
         break;
     }
   };
+  /**
+   * The entity behind the current selection, or `null` if the selection is
+   * stale / not one of the three copyable types.
+   *
+   * Areas and notes are index-addressed, so `find` and `[id]` agree - `find`
+   * is used anyway because it answers `undefined` instead of throwing when the
+   * selection points past the end of a collection that shrank underneath it.
+   */
+  const selectedEntity = () => {
+    switch (selectedElement.element) {
+      case ObjectType.TABLE:
+        return tables.find((table) => table.id === selectedElement.id) ?? null;
+      case ObjectType.NOTE:
+        return notes.find((note) => note.id === selectedElement.id) ?? null;
+      case ObjectType.AREA:
+        return areas.find((area) => area.id === selectedElement.id) ?? null;
+      default:
+        return null;
+    }
+  };
+  /**
+   * INSERT a ready-made entity through the SAME context function the
+   * user-facing add flow uses, so the undo entry and the op submission are the
+   * ones a hand-made entity would have produced.
+   *
+   * The `{ table, index }` wrapper is not decoration: `DiagramContext.addTable`
+   * has two calling conventions - `null` means "build a default table", an
+   * object means "insert THIS table at THIS index". Duplicate and paste used to
+   * pass the bare table, so `data.table` was `undefined` and the call was
+   * SWALLOWED by that function's tolerance guard: the whole feature was a
+   * silent no-op. Areas/notes take the entity itself with its index as `id`
+   * (see AreasContextProvider's `addArea` docstring).
+   */
+  const insertTable = (table) => addTable({ table, index: tables.length });
   const duplicate = () => {
     if (layout.readOnly) {
       return;
     }
+    const source = selectedEntity();
+    if (!source) return;
     switch (selectedElement.element) {
-      case ObjectType.TABLE: {
-        const copiedTable = tables.find((t) => t.id === selectedElement.id);
-        addTable({
-          ...copiedTable,
-          x: copiedTable.x + 20,
-          y: copiedTable.y + 20,
-          id: nanoid(),
-        });
+      case ObjectType.TABLE:
+        insertTable(cloneTableForInsert(source, tables));
         break;
-      }
       case ObjectType.NOTE:
-        addNote({
-          ...notes[selectedElement.id],
-          x: notes[selectedElement.id].x + 20,
-          y: notes[selectedElement.id].y + 20,
-          id: notes.length,
-        });
+        addNote(cloneIndexedForInsert(source, notes.length));
         break;
       case ObjectType.AREA:
-        addArea({
-          ...areas[selectedElement.id],
-          x: areas[selectedElement.id].x + 20,
-          y: areas[selectedElement.id].y + 20,
-          id: areas.length,
-        });
+        addArea(cloneIndexedForInsert(source, areas.length));
         break;
       default:
         break;
     }
   };
-  const copy = () => {
-    switch (selectedElement.element) {
-      case ObjectType.TABLE:
-        navigator.clipboard
-          .writeText(JSON.stringify(tables.find((t) => t.id === selectedElement.id)))
-          .catch(() => Toast.error(t("oops_smth_went_wrong")));
-        break;
-      case ObjectType.NOTE:
-        navigator.clipboard
-          .writeText(JSON.stringify({ ...notes[selectedElement.id] }))
-          .catch(() => Toast.error(t("oops_smth_went_wrong")));
-        break;
-      case ObjectType.AREA:
-        navigator.clipboard
-          .writeText(JSON.stringify({ ...areas[selectedElement.id] }))
-          .catch(() => Toast.error(t("oops_smth_went_wrong")));
-        break;
-      default:
-        break;
+  /**
+   * Copy is the SYSTEM clipboard, as JSON - upstream's choice, kept: it is
+   * what makes copy/paste work between two diagrams (and between two browser
+   * profiles), which an in-memory ref could not do.
+   *
+   * `JSON.stringify` is also what makes the snapshot deep: what the clipboard
+   * holds is text, so a later edit to the source entity cannot reach it.
+   *
+   * ASYNC, AND THE AWAIT IS THE POINT: the answer `cut` needs is not "was there
+   * something selected" but "IS IT ON THE CLIPBOARD" - a denied permission, a
+   * document that is not focused, any of the ways `writeText` rejects, and there
+   * is nothing to paste back. Reporting success before the write settled is what
+   * let `cut` delete an entity into the void.
+   *
+   * @returns {Promise<boolean>} whether the entity reached the clipboard. FALSE
+   *   for an empty/stale selection (silent - nothing happened) and for a failed
+   *   write (toasted). `cut` needs it before it deletes; every other caller
+   *   ignores it.
+   */
+  const copy = async () => {
+    const entity = selectedEntity();
+    if (!entity) return false;
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(entity));
+      return true;
+    } catch {
+      Toast.error(t("oops_smth_went_wrong"));
+      return false;
     }
   };
   const paste = () => {
     if (layout.readOnly) {
       return;
     }
-    navigator.clipboard.readText().then((text) => {
-      let obj;
-      try {
-        obj = JSON.parse(text);
-      } catch {
-        return;
-      }
-      const v = new Validator();
-      if (v.validate(obj, tableSchema).valid) {
-        addTable({
-          ...obj,
-          x: obj.x + 20,
-          y: obj.y + 20,
-          id: nanoid(),
-        });
-      } else if (v.validate(obj, areaSchema).valid) {
-        addArea({
-          ...obj,
-          x: obj.x + 20,
-          y: obj.y + 20,
-          id: areas.length,
-        });
-      } else if (v.validate(obj, noteSchema)) {
-        addNote({
-          ...obj,
-          x: obj.x + 20,
-          y: obj.y + 20,
-          id: notes.length,
-        });
-      }
-    });
+    navigator.clipboard
+      .readText()
+      .then((text) => {
+        let obj;
+        try {
+          obj = JSON.parse(text);
+        } catch {
+          // Not our JSON (the user last copied prose, a URL, an image...).
+          // Silent, like upstream: a paste that was never aimed at the canvas
+          // does not deserve an error.
+          return;
+        }
+        // Recognition is positive-only; see ../../utils/copyPaste.js. The old
+        // chain's last test forgot `.valid` and so was ALWAYS truthy, which
+        // turned every unrecognised payload into a note at `NaN, NaN`.
+        switch (classifyClipboardEntity(obj)) {
+          case ObjectType.TABLE:
+            // Fresh ids, even though the payload carries the source's: pasting
+            // twice, or pasting back into the diagram it was copied from,
+            // would otherwise put two entities with one id in the document.
+            insertTable(cloneTableForInsert(obj, tables));
+            break;
+          case ObjectType.AREA:
+            addArea(cloneIndexedForInsert(obj, areas.length));
+            break;
+          case ObjectType.NOTE:
+            addNote(cloneIndexedForInsert(obj, notes.length));
+            break;
+          default:
+            break;
+        }
+      })
+      // A denied clipboard-read permission is a real failure, unlike foreign
+      // content, so it says so.
+      .catch(() => Toast.error(t("oops_smth_went_wrong")));
   };
-  const cut = () => {
+  const cut = async () => {
     if (layout.readOnly) {
       return;
     }
-    copy();
+    // DELETE ONLY IF THE COPY LANDED. `copy` snapshots the entity synchronously,
+    // so the write cannot race an edit - but it CAN be rejected (permission,
+    // unfocused document), and cutting on a rejected write destroys the entity
+    // with nothing on the clipboard to paste back. Awaiting the write is the
+    // difference between a cut and a silent delete.
+    //
+    // `del` reads `selectedElement` from this same closure, so what gets deleted
+    // is what got copied, whatever the selection did during the await.
+    if (!(await copy())) return;
     del();
   };
   const toggleDBMLEditor = () => {
@@ -784,82 +831,10 @@ export default function ControlPanel({
   };
   const saveDiagramAs = () => setModal(MODAL.SAVEAS);
   const fullscreen = useFullscreen();
-  const { setTasks } = useTasks();
-  const loadDiagram = async (id) => {
-    await db.diagrams
-      .get(id)
-      .then((diagram) => {
-        if (diagram) {
-          // THE GATE IS RE-CHECKED HERE, AFTER THE AWAIT.
-          //
-          // The entry point already refused to start this swap while the tab
-          // is read-only, but Dexie sits between that check and the setters
-          // below, and the socket can drop inside that window. A swap that
-          // proceeds then HALF-APPLIES: the guarded setters (`setTables` and
-          // friends) become silent no-ops while `setDiagramId`, `setTitle`,
-          // `setTransform` and `window.name` — plain state no gate touches —
-          // still land. The editor ends up holding this diagram's identity
-          // with the previous diagram's content, and the next autosave writes
-          // that content into this row. See ../../sync/editGuard.js
-          // ("Document SWAPS are BLOCKED UPSTREAM"): the module-level
-          // predicate is what has to be asked, because `layout.readOnly` is
-          // React state this closure may be holding a stale copy of.
-          if (!canEdit()) {
-            Toast.error(t("read_only_no_swap"));
-            return;
-          }
-          const dbType = diagram.database || DB.GENERIC;
-          setDatabase(dbType);
-          setDiagramId(diagram.id);
-          setTitle(diagram.name);
-          setTables(diagram.tables);
-          setRelationships(diagram.references);
-          setAreas(diagram.areas);
-          setGistId(diagram.gistId ?? "");
-          // Per-document state that autosave writes back on every tick, so it
-          // has to be swapped with the document rather than left pointing at
-          // the outgoing one — a stale value makes `?shareId=` resolve to the
-          // wrong row (see Workspace's `db.diagrams.get({ loadedFromGistId })`).
-          setLoadedFromGistId(diagram.loadedFromGistId ?? "");
-          setNotes(diagram.notes);
-          setTasks(diagram.todos ?? []);
-          setTransform({
-            pan: diagram.pan,
-            zoom: diagram.zoom,
-          });
-          setUndoStack([]);
-          setRedoStack([]);
-          // `ensureTypeIds`/`ensureEnumIds` MINT ids, so they run once and the
-          // same arrays feed both the setter and the DOC op below. A target
-          // database WITHOUT enum/type support gets empty arrays rather than
-          // the outgoing diagram's: falling through to the context values used
-          // to ship the previous diagram's enums in the DOC op, so the backend
-          // - and every MCP read of it - kept reporting entities the
-          // swapped-in diagram never had.
-          const nextTypes = databases[dbType].hasTypes ? ensureTypeIds(diagram.types) : [];
-          const nextEnums = databases[dbType].hasEnums ? ensureEnumIds(diagram.enums) : [];
-          setTypes(nextTypes);
-          setEnums(nextEnums);
-          submitDocument({
-            database: dbType,
-            tables: diagram.tables,
-            relationships: diagram.references,
-            areas: diagram.areas,
-            notes: diagram.notes,
-            enums: nextEnums,
-            types: nextTypes,
-          });
-          window.name = `d ${diagram.id}`;
-        } else {
-          window.name = "";
-          Toast.error(t("didnt_find_diagram"));
-        }
-      })
-      .catch((error) => {
-        console.log(error);
-        Toast.error(t("didnt_find_diagram"));
-      });
-  };
+  // The document swap, shared with the Open / New modals. See
+  // ../../hooks/useLoadDiagram.js — including why marking the save state dirty
+  // is its job and no longer this file's.
+  const loadDiagram = useLoadDiagram({ setDiagramId, setTitle });
   const menu = {
     file: {
       new: {
@@ -878,6 +853,16 @@ export default function ControlPanel({
         shortcut: "Ctrl+O",
         disabled: layout.readOnly,
       },
+      // Plain in-app navigation, and deliberately NOT gated on `layout.readOnly`:
+      // browsing to /templates changes no document. The page's own buttons come
+      // back HERE with an intent that the editor acts on only once it is allowed
+      // to (../../sync/templateIntent.js), so the gate is enforced where the swap
+      // happens rather than by hiding the route. The entry exists because
+      // nothing else in the app linked to /templates — it was reachable only by
+      // typing the URL.
+      templates: {
+        function: () => navigate("/templates"),
+      },
       open_recent: {
         children: [
           ...(recentlyOpenedDiagrams && recentlyOpenedDiagrams.length > 0
@@ -892,10 +877,19 @@ export default function ControlPanel({
                   label: DateTime.fromJSDate(new Date(diagram.lastModified))
                     .setLocale(i18n.language)
                     .toRelative(),
-                  function: async () => {
-                    await loadDiagram(diagram.id);
-                    save();
-                  },
+                  // No `save()` after the swap: `loadDiagram` marks the save
+                  // state dirty itself, on the success path only. It used to be
+                  // spelled here because ControlPanel's copy of the swap was
+                  // the one that left it out.
+                  //
+                  // The swap only toasts for the failures it OWNS (no such row,
+                  // read-only); a throw from its body rejects, so it is caught
+                  // here rather than left as an unhandled rejection.
+                  function: () =>
+                    loadDiagram(diagram.id).catch((error) => {
+                      console.log(error);
+                      Toast.error(t("oops_smth_went_wrong"));
+                    }),
                   disabled: layout.readOnly,
                 })),
                 { divider: true },
@@ -960,7 +954,7 @@ export default function ControlPanel({
             .delete(diagramId)
             .then(() => {
               setDiagramId(0);
-              setTitle("Untitled diagram");
+              setTitle(DEFAULT_DIAGRAM_NAME);
               setTables([]);
               setRelationships([]);
               setAreas([]);

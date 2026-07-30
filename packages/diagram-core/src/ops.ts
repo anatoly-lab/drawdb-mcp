@@ -30,10 +30,12 @@
 
 import { z } from "zod";
 
+import type { ImportDiagramResult } from "./apply/diagram.js";
 import { DiagramCoreError } from "./errors.js";
 import {
   areaSchema,
   areaUpdatesSchema,
+  databaseSchema,
   diagramImportSchema,
   enumSchema,
   enumUpdatesSchema,
@@ -198,7 +200,12 @@ export const deleteTypeOpSchema = z.object({
 
 export const setDatabaseOpSchema = z.object({
   type: z.literal("setDatabase"),
-  database: z.string(),
+  // `databaseSchema`, not `z.string()`: the op that SETS the dialect is the
+  // last place that should accept one the state schema would refuse at commit
+  // time (rationale in schemas.ts). A bogus value is now a `VALIDATION` error
+  // naming the seven legal ids, instead of a state nothing downstream can
+  // index.
+  database: databaseSchema,
 });
 
 export const importDiagramOpSchema = z.object({
@@ -244,9 +251,12 @@ export type OpOf<T extends OpType> = Extract<Op, { type: T }>;
 /**
  * What each op returns, mirroring the wire command's output.
  *
- * Only the "two-phase add" commands return an entity (the GUI hands the
- * freshly created default entity back so the caller can address it); every
- * other command is `void` on the wire today.
+ * The "two-phase add" commands return an entity (the GUI hands the freshly
+ * created default entity back so the caller can address it). `importDiagram`
+ * returns REPAIR META (`ImportDiagramResult`) — what its normalisation had to
+ * discard, so the tool layer can warn instead of losing foreign keys silently;
+ * it used to be `undefined`, and a caller that ignores the result is unaffected.
+ * Every other command is `void` on the wire today.
  */
 export interface OpResultMap {
   addTable: DrawDBTable;
@@ -271,7 +281,7 @@ export interface OpResultMap {
   updateType: undefined;
   deleteType: undefined;
   setDatabase: undefined;
-  importDiagram: undefined;
+  importDiagram: ImportDiagramResult;
 }
 
 export type OpResult<T extends OpType> = OpResultMap[T];

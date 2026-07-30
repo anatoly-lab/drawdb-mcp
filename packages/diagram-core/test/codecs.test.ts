@@ -12,12 +12,21 @@ import {
   DB,
   dbToTypes,
   exportSQL,
+  foreignKeyList,
   fromDBML,
+  getInlineFK,
+  jsonToSQLite,
   toDBML,
   typeMeta,
   withTypeDefaults,
 } from "../src/index.js";
-import type { CodecDiagram, HasEnums, HasRelationships, HasTypes } from "../src/index.js";
+import type {
+  CodecDiagram,
+  CodecRelationship,
+  HasEnums,
+  HasRelationships,
+  HasTypes,
+} from "../src/index.js";
 
 /** A two-table PostgreSQL diagram with an enum, a comment and a FK. */
 function canonicalDiagram(): CodecDiagram & HasEnums & HasRelationships & HasTypes {
@@ -116,10 +125,13 @@ describe("exportSQL", () => {
     expect(exportSQL({ ...canonicalDiagram(), database: DB.POSTGRES })).toContain(
       'CREATE TABLE IF NOT EXISTS "users"',
     );
-    expect(exportSQL({ ...canonicalDiagram(), database: DB.MYSQL, references: [] })).toContain(
+    // No `references: []` crutch any more: `exportSQL` normalises the
+    // relationship list before dispatch, so a `relationships`-only diagram
+    // reaches every generator without throwing.
+    expect(exportSQL({ ...canonicalDiagram(), database: DB.MYSQL })).toContain(
       "CREATE TABLE IF NOT EXISTS `users`",
     );
-    expect(exportSQL({ ...canonicalDiagram(), database: DB.MSSQL, references: [] })).toContain(
+    expect(exportSQL({ ...canonicalDiagram(), database: DB.MSSQL })).toContain(
       "CREATE TABLE [users]",
     );
   });
@@ -155,6 +167,205 @@ describe("exportSQL", () => {
       ADD FOREIGN KEY("author_id") REFERENCES "users"("id")
       ON UPDATE NO ACTION ON DELETE CASCADE;"
     `);
+  });
+});
+
+// The FK half of `exportSQL`, per dialect, from a diagram that carries
+// `relationships` and NO `references` key — i.e. exactly what the backend's
+// `DiagramState` looks like. Until the fallback moved into `exportSQL` (one
+// rule, applied before dispatch) five of these six threw
+// `undefined.map`/`undefined.forEach`, which is what made `export_sql` over MCP
+// postgres-only.
+describe("exportSQL foreign keys from a `relationships`-only diagram", () => {
+  it("renders them for PostgreSQL", () => {
+    expect(exportSQL({ ...canonicalDiagram(), database: DB.POSTGRES })).toContain(
+      'ALTER TABLE "posts"\nADD FOREIGN KEY("author_id") REFERENCES "users"("id")\n' +
+        "ON UPDATE NO ACTION ON DELETE CASCADE;",
+    );
+  });
+
+  it("renders them for MySQL", () => {
+    expect(exportSQL({ ...canonicalDiagram(), database: DB.MYSQL })).toContain(
+      "ALTER TABLE `posts`\nADD FOREIGN KEY(`author_id`) REFERENCES `users`(`id`)\n" +
+        "ON UPDATE NO ACTION ON DELETE CASCADE;",
+    );
+  });
+
+  it("renders them for MariaDB", () => {
+    expect(exportSQL({ ...canonicalDiagram(), database: DB.MARIADB })).toContain(
+      "ALTER TABLE `posts`\nADD FOREIGN KEY(`author_id`) REFERENCES `users`(`id`)\n" +
+        "ON UPDATE NO ACTION ON DELETE CASCADE;",
+    );
+  });
+
+  it("renders them for MSSQL", () => {
+    expect(exportSQL({ ...canonicalDiagram(), database: DB.MSSQL })).toContain(
+      "ALTER TABLE [posts]\nADD FOREIGN KEY([author_id])\nREFERENCES [users]([id])\n" +
+        "ON UPDATE NO ACTION ON DELETE CASCADE;\nGO",
+    );
+  });
+
+  it("renders them for Oracle", () => {
+    expect(exportSQL({ ...canonicalDiagram(), database: DB.ORACLESQL }))
+      .toContain(`ALTER TABLE "posts"
+ADD CONSTRAINT "fk_posts_author_id_users" FOREIGN KEY ("author_id") REFERENCES "users" ("id")
+ON UPDATE NO ACTION ON DELETE CASCADE;`);
+  });
+
+  it("renders them INLINE for SQLite (the getInlineFK path)", () => {
+    const sql = exportSQL({ ...canonicalDiagram(), database: DB.SQLITE });
+
+    // Inline in `posts`' CREATE TABLE, after the primary key, not an ALTER.
+    expect(sql).toContain(`CREATE TABLE IF NOT EXISTS "posts" (
+	"id" INT,
+	"author_id" INT,
+	PRIMARY KEY("id"),
+	FOREIGN KEY ("author_id") REFERENCES "users"("id")
+	ON UPDATE NO ACTION ON DELETE CASCADE
+);`);
+    expect(sql).not.toContain("ALTER TABLE");
+  });
+
+  it("emits no foreign keys when there are none under either key", () => {
+    for (const database of [DB.POSTGRES, DB.MYSQL, DB.MARIADB, DB.MSSQL, DB.ORACLESQL, DB.SQLITE]) {
+      const sql = exportSQL({ ...canonicalDiagram(), database, relationships: undefined });
+      expect(sql).toContain("users");
+      expect(sql).not.toContain("FOREIGN KEY");
+    }
+  });
+});
+
+describe("exportSQL relationship-key precedence", () => {
+  /** The same FK as the canonical diagram's, but pointing at `users.email`. */
+  function otherReference(): CodecRelationship {
+    return {
+      id: "r2",
+      name: "fk_posts_author_id_users_email",
+      startTableId: "t2",
+      startFieldId: "f4",
+      endTableId: "t1",
+      endFieldId: "f2",
+      cardinality: "many_to_one",
+      updateConstraint: "Restrict",
+      deleteConstraint: "Set null",
+    };
+  }
+
+  it("lets `references` win over `relationships` where both are present", () => {
+    // What the GUI export menu sends (`references: relationships`) must keep
+    // deciding the output, for every dialect.
+    for (const database of [DB.POSTGRES, DB.MYSQL, DB.MARIADB, DB.MSSQL, DB.ORACLESQL, DB.SQLITE]) {
+      const sql = exportSQL({
+        ...canonicalDiagram(),
+        database,
+        references: [otherReference()],
+      });
+
+      expect(sql).toContain("email");
+      expect(sql).toMatch(/ON UPDATE RESTRICT ON DELETE SET NULL/);
+      expect(sql).not.toMatch(/ON UPDATE NO ACTION ON DELETE CASCADE/);
+    }
+  });
+
+  it("lets an EMPTY `references` win too — it means 'no foreign keys'", () => {
+    // An empty `references` array is an ANSWER ("this caller has no foreign
+    // keys"), not a miss: only an ABSENT `references` falls through to
+    // `relationships`. Upstream `toPostgres` behaved this way; the shared rule
+    // now keeps it for all six.
+    for (const database of [DB.POSTGRES, DB.MYSQL, DB.MARIADB, DB.MSSQL, DB.ORACLESQL, DB.SQLITE]) {
+      expect(exportSQL({ ...canonicalDiagram(), database, references: [] })).not.toContain(
+        "FOREIGN KEY",
+      );
+    }
+  });
+});
+
+describe("SQLite inline foreign keys", () => {
+  /** The canonical diagram, targeting SQLite, with `posts` stripped of its PK. */
+  function sqliteNoPrimaryKey(): CodecDiagram {
+    const diagram = canonicalDiagram();
+    const posts = diagram.tables[1]!;
+    posts.fields = posts.fields.map((field) => ({ ...field, primary: false }));
+    return { ...diagram, database: DB.SQLITE };
+  }
+
+  it("separates the FK block from the last column when there is no primary key", () => {
+    // REGRESSION: the comma used to be emitted inside the PRIMARY KEY branch
+    // only, so a table with a foreign key and no primary key ran the two
+    // together — invalid DDL returned under `success: true`.
+    const sql = exportSQL(sqliteNoPrimaryKey());
+
+    // `posts` has no PRIMARY KEY clause at all, so the FK follows the last
+    // column directly — with a comma.
+    expect(sql).toContain(`CREATE TABLE IF NOT EXISTS "posts" (
+	"id" INT,
+	"author_id" INT,
+	FOREIGN KEY ("author_id") REFERENCES "users"("id")
+	ON UPDATE NO ACTION ON DELETE CASCADE
+);`);
+    // The bug's signature: a column and the FK clause with nothing between them.
+    expect(sql).not.toMatch(/[^,\n]\tFOREIGN KEY/);
+  });
+
+  it("keeps the PRIMARY KEY + FK layout unchanged", () => {
+    expect(exportSQL({ ...canonicalDiagram(), database: DB.SQLITE })).toContain(
+      '\tPRIMARY KEY("id"),\n\tFOREIGN KEY ("author_id") REFERENCES "users"("id")',
+    );
+  });
+
+  it("applies the same separator fix to jsonToSQLite (generic -> SQLite)", () => {
+    const sql = jsonToSQLite(sqliteNoPrimaryKey());
+
+    expect(sql).toContain(',\n\tFOREIGN KEY ("author_id") REFERENCES "users"("id")');
+    expect(sql).not.toMatch(/[^,\n]\tFOREIGN KEY/);
+  });
+
+  it("SKIPS a dangling relationship instead of throwing", () => {
+    // The five ALTER-TABLE dialects have always skipped these; SQLite used to
+    // dereference the missing end table and throw, so one bad relationship
+    // could fail `export_sql` for SQLite alone.
+    const diagram = canonicalDiagram();
+    diagram.relationships = [
+      { ...diagram.relationships![0]!, endTableId: "gone" },
+      { ...diagram.relationships![0]!, id: "r3", endFieldId: "gone" },
+      { ...diagram.relationships![0]!, id: "r4", startFieldId: "gone" },
+    ];
+
+    for (const database of [DB.SQLITE, DB.MYSQL, DB.POSTGRES]) {
+      const sql = exportSQL({ ...diagram, database });
+      expect(sql).toContain("posts");
+      expect(sql).not.toContain("FOREIGN KEY");
+    }
+  });
+});
+
+describe("foreignKeyList / getInlineFK", () => {
+  it("is the single fallback rule the SQL codecs share", () => {
+    const relationships = canonicalDiagram().relationships!;
+
+    expect(foreignKeyList({ tables: [], relationships })).toBe(relationships);
+    expect(foreignKeyList({ tables: [], references: relationships })).toBe(relationships);
+    expect(foreignKeyList({ tables: [], references: [], relationships })).toEqual([]);
+    expect(foreignKeyList({ tables: [] })).toEqual([]);
+  });
+
+  it("resolves either key when called directly (SQLite/generic inline FKs)", () => {
+    const diagram = canonicalDiagram();
+    const posts = diagram.tables[1]!;
+
+    const fromRelationships = getInlineFK(posts, diagram);
+    const fromReferences = getInlineFK(posts, {
+      tables: diagram.tables,
+      references: diagram.relationships,
+    });
+
+    expect(fromRelationships).toBe(
+      '\tFOREIGN KEY ("author_id") REFERENCES "users"("id")\n' +
+        "\tON UPDATE NO ACTION ON DELETE CASCADE",
+    );
+    expect(fromReferences).toBe(fromRelationships);
+    // Only the start table's own relationships are inlined.
+    expect(getInlineFK(diagram.tables[0]!, diagram)).toBe("");
   });
 });
 
@@ -198,6 +409,36 @@ describe("toDBML", () => {
     expect(
       toDBML(diagram, { translate: (key) => (key === "many_to_one" ? "Many to one" : key) }),
     ).toContain("posts.author_id > users.id");
+  });
+
+  // Same two-relationship-keys problem as `exportSQL`, same one rule: this
+  // exporter read `diagram.relationships` and nothing else, so a caller holding
+  // the GUI export menu's shape got a Ref-less document (or a TypeError).
+  it("renders refs from a `references`-carrying diagram", () => {
+    const { relationships, ...withoutRelationships } = canonicalDiagram();
+    const dbml = toDBML({ ...withoutRelationships, references: relationships });
+
+    expect(dbml).toContain("Ref fk_posts_author_id_users {");
+    expect(dbml).toContain("posts.author_id > users.id [ delete: cascade, update: no action ]");
+  });
+
+  it("lets `references` win over `relationships` where both are present", () => {
+    const diagram = canonicalDiagram();
+    const dbml = toDBML({
+      ...diagram,
+      references: [
+        {
+          ...diagram.relationships![0]!,
+          name: "fk_from_references",
+          endFieldId: "f2",
+          deleteConstraint: "Set null",
+        },
+      ],
+    });
+
+    expect(dbml).toContain("Ref fk_from_references {");
+    expect(dbml).toContain("posts.author_id > users.email [ delete: set null, update: no action ]");
+    expect(dbml).not.toContain("fk_posts_author_id_users");
   });
 });
 

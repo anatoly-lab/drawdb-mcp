@@ -14,12 +14,19 @@ export type DiagramCoreErrorCode =
    * Well-formed op the domain deliberately refuses — the request is legible
    * and addresses something real, but the operation itself is not offered.
    *
-   * CURRENTLY THROWN NOWHERE. It covered `add*` with non-null `data`, which is
-   * now a supported materialized append (see ops.ts). Kept for union
-   * completeness and because "we understood you and still say no" is a
-   * genuinely distinct answer from `VALIDATION` (malformed) and `NOT_FOUND`
-   * (missing) that a future op will want. It maps to `BAD_REQUEST` at the ORPC
-   * boundary alongside `VALIDATION`.
+   * THE DIALECT CAPABILITY GATE is what throws it, in three places, all of them
+   * the same rule read from two directions (`dbCapabilities` in ./constants.ts):
+   *   - `addEnum`  — the diagram's `database` has no first-class enums
+   *     (./apply/enums.ts);
+   *   - `addType`  — likewise for composite/custom types (./apply/types.ts);
+   *   - `setDatabase` — the TARGET dialect cannot hold enums/types the diagram
+   *     already has (./apply/diagram.ts).
+   * It stays distinct from `VALIDATION` (the payload is malformed) and
+   * `NOT_FOUND` (you addressed something that is not there) because "we
+   * understood you, everything you named exists, and the answer is still no" is
+   * a third thing. At the ORPC boundary it maps to `BAD_REQUEST` alongside
+   * `VALIDATION`, so the GUI's op queue classifies it as an application error
+   * and repairs by pulling.
    */
   | "UNSUPPORTED";
 

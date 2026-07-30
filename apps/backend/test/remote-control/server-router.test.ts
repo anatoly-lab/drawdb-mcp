@@ -72,6 +72,30 @@ describe("submitOp", () => {
     expect((error as ORPCError<string, unknown>).message).toMatch(/expected 0, got 5/);
   });
 
+  it("maps a REJECTED-RESULT op (loose importDiagram) to BAD_REQUEST too", async () => {
+    // The commit invariant in `DiagramStateService` refuses a state the
+    // contract could not serialise. It reports the same `VALIDATION` code as a
+    // malformed payload, so the GUI sees a client error it can repair by
+    // pulling — instead of a store nothing can pull from ever again.
+    //
+    // The numeric `id` is NOT what fails any more (the reducer re-mints it); the
+    // half-a-table around it is. Hence the loose path assertion — the point of
+    // this test is the CODE and that the message names the offending entity, not
+    // which of its missing keys zod reports first.
+    const service = await makeService(new FakeStore(), seqIds());
+
+    const error = await submitOp(service, {
+      type: "importDiagram",
+      diagram: { tables: [{ id: 3, name: "legacy" }] },
+      clearCurrent: true,
+    }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(ORPCError);
+    expect((error as ORPCError<string, unknown>).code).toBe("BAD_REQUEST");
+    expect((error as ORPCError<string, unknown>).message).toMatch(/tables\.0\./);
+    expect(service.getGeneration()).toBe(0);
+  });
+
   it("does not bump the generation when the op fails", async () => {
     const service = await makeService(new FakeStore(), seqIds());
     await submitOp(service, { type: "addTable", data: null });

@@ -186,7 +186,13 @@ export function fromPostgres(ast, diagramDb = DB.GENERIC) {
               }
             });
 
-            const startTableId = tables.length;
+            // `table.id`, not `tables.length`. Pre-nanoid, a table's id WAS its
+            // future index in this array (it is pushed at the end of the
+            // statement), so the two spellings agreed; since `table.id = nanoid()`
+            // they do not, and this was the one endpoint in the six importers
+            // still emitting a NUMBER. The sibling `foreign key` constraint
+            // branch above already reads `table.id`.
+            const startTableId = table.id;
 
             const endTable = tables.find((t) => t.name === endTableName);
             if (!endTable) return;

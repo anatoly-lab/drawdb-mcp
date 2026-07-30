@@ -11,6 +11,7 @@
 
 export {
   // shared enums
+  databaseSchema,
   cardinalitySchema,
   referentialConstraintSchema,
   // entities

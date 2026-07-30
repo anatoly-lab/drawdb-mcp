@@ -4,8 +4,9 @@ import { assertMatchesFixture } from "../helpers/fixtures";
 
 interface ToolResult {
   success?: boolean;
+  message?: string;
   typeId?: string;
-  summary?: { typeCount?: number };
+  summary?: { typeCount?: number; database?: string };
   sql?: string;
   data?: { sql?: string };
   [k: string]: unknown;
@@ -69,6 +70,64 @@ describe("Types (PostgreSQL composite)", () => {
 
       const diagram = callTool("get_diagram", {}) as ToolResult;
       expect(diagram.summary?.typeCount).toBe(0);
+    });
+  });
+
+  // Same gate as enums (see specs/enums.e2e-spec.ts for the rationale), with the
+  // capability table's one asymmetry pinned: `generic` HAS types but no enums,
+  // transcribed verbatim from the GUI's `databases` table. A test that assumed
+  // "enums and types travel together" would be wrong about the default dialect.
+  describe("dialect capability gate", () => {
+    beforeEach(() => {
+      resetDiagram();
+    });
+
+    it("refuses add_type on a dialect that does not model custom types", () => {
+      const setDb = callTool("set_database", { database: "mysql" }) as ToolResult;
+      expect(setDb.success).toBe(true);
+
+      const add = callTool("add_type", {
+        name: "address_type",
+        fields: [{ name: "street", type: "VARCHAR" }],
+      }) as ToolResult;
+      expect(add.success).toBe(false);
+      expect(String(add.message)).toMatch(/not supported/i);
+      expect(String(add.message)).toMatch(/mysql/);
+
+      const diagram = callTool("get_diagram", {}) as ToolResult;
+      expect(diagram.success).toBe(true);
+      expect(diagram.summary?.typeCount).toBe(0);
+    });
+
+    it("allows add_type on the DEFAULT generic dialect (which has types, not enums)", () => {
+      // `resetDiagram` leaves the diagram on `generic`; no set_database here on
+      // purpose, that is the point of the test.
+      const add = callTool("add_type", {
+        name: "address_type",
+        fields: [{ name: "street", type: "VARCHAR" }],
+      }) as ToolResult;
+      expect(add.success).toBe(true);
+
+      const rejected = callTool("add_enum", { name: "role", values: ["admin"] }) as ToolResult;
+      expect(rejected.success).toBe(false);
+      expect(String(rejected.message)).toMatch(/not supported/i);
+    });
+
+    it("refuses a dialect switch that would orphan existing types", () => {
+      callTool("set_database", { database: "postgresql" });
+      const add = callTool("add_type", {
+        name: "address_type",
+        fields: [{ name: "street", type: "VARCHAR" }],
+      }) as ToolResult;
+      expect(add.success).toBe(true);
+
+      const setDb = callTool("set_database", { database: "mysql" }) as ToolResult;
+      expect(setDb.success).toBe(false);
+      expect(String(setDb.message)).toMatch(/does not support custom types/i);
+
+      const diagram = callTool("get_diagram", {}) as ToolResult;
+      expect(diagram.summary?.database).toBe("postgresql");
+      expect(diagram.summary?.typeCount).toBe(1);
     });
   });
 

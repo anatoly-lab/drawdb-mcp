@@ -1,16 +1,23 @@
 import { Banner, Button, Input, Spin, Toast } from "@douyinfe/semi-ui";
-import { useCallback, useContext, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { IdContext } from "../../../context/IdContext";
 import { IconLink } from "@douyinfe/semi-icons";
-import { useAreas, useDiagram, useEnums, useNotes, useTransform, useTypes } from "../../../hooks";
+import {
+  useAreas,
+  useDiagram,
+  useDiagramIds,
+  useEnums,
+  useNotes,
+  useTransform,
+  useTypes,
+} from "../../../hooks";
 import { databases } from "../../../data/databases";
 import { MODAL } from "../../../data/constants";
 import { create, patch, SHARE_FILENAME } from "../../../api/gists";
 
 export default function Share({ title, setModal }) {
   const { t } = useTranslation();
-  const { gistId, setGistId } = useContext(IdContext);
+  const { gistId, setGistId } = useDiagramIds();
   const [loading, setLoading] = useState(true);
   const { tables, relationships, database } = useDiagram();
   const { notes } = useNotes();

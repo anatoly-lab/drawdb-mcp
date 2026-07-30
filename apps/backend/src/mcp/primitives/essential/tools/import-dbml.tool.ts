@@ -6,6 +6,7 @@ import { fromDBML } from "@drawdb-mcp/diagram-core";
 import type { DrawDBDiagramImport } from "@drawdb-mcp/diagram-core";
 import { DrawDBClientService } from "@/drawdb";
 import { DiagramStateService } from "@/diagram-state";
+import { describeDroppedRelationships, describeResolvedAway } from "./import-warnings";
 
 @Injectable()
 export class ImportDBMLTool {
@@ -57,31 +58,76 @@ export class ImportDBMLTool {
       // `diagramImportSchema` types them as index-signature'd loose objects.
       // The two describe the same JSON, so the cast is a shape-erasure, and the
       // op is validated by zod at `apply()` anyway.
-      await this.diagramState.apply({
+      const parsedDiagram = parsed as unknown as DrawDBDiagramImport;
+
+      // KEEP THE CURRENT DIALECT. DBML does not name one — `ParsedDbmlDiagram`
+      // has no `database` key at all — and a clear-mode `importDiagram` with no
+      // `database` falls back to `DB.GENERIC`. That default is wrong for this
+      // tool in two compounding ways:
+      //   - it silently RE-DIALECTS the diagram: importing DBML onto somebody's
+      //     PostgreSQL document used to leave it `generic`, so every subsequent
+      //     datatype lookup and `export_sql` answered for the wrong database;
+      //   - `generic` has no enums (`dbCapabilities` in diagram-core, transcribed
+      //     from the GUI's `databases` table), and the import op now RESOLVES
+      //     each collection against the target dialect — so DBML `enum` blocks
+      //     were dropped outright on a fresh diagram, which is the one thing a
+      //     DBML import is most likely to carry beyond tables.
+      // Carrying the state's own dialect over fixes both: an enum-bearing DBML
+      // imported onto a PostgreSQL diagram keeps its enums, and no import ever
+      // changes the dialect behind the caller's back. `?? ` (not an
+      // unconditional overwrite) so a future DBML importer that DOES state a
+      // database still wins.
+      const diagram: DrawDBDiagramImport = {
+        ...parsedDiagram,
+        database: parsedDiagram.database ?? this.diagramState.getState().database,
+      };
+
+      // `applyWithMeta`: the op's result names the relationships normalisation
+      // had to discard. A DBML file's refs always point at tables the same file
+      // defines, so this should stay empty — which is exactly why it is worth
+      // reporting rather than assuming.
+      const { result } = await this.diagramState.applyWithMeta({
         type: "importDiagram",
-        diagram: parsed as unknown as DrawDBDiagramImport,
+        diagram,
         clearCurrent,
       });
+      const state = this.diagramState.getState();
 
       // Same rule as import_diagram: push the RESULTING state as a replacement,
       // because the import minted the enum/type ids the two sides must share.
-      await this.drawdbClient.push("importDiagram", {
-        diagram: this.diagramState.getState(),
-        clearCurrent: true,
-      });
+      await this.drawdbClient.push("importDiagram", { diagram: state, clearCurrent: true });
 
       await context.reportProgress({ progress: 100, total: 100 });
 
       this.logger.log("DBML imported successfully");
 
+      // Counts off the COMMITTED STATE and one warning per divergence — the
+      // rule, and why the file's own counts cannot do this job, is documented
+      // once in ./import-warnings.ts. The enum case is the one that bites here:
+      // drawdb models enums as first-class PostgreSQL objects, so a DBML file
+      // with `enum` blocks imported onto a MySQL (or `generic`) diagram keeps its
+      // tables and loses its enums. Silently switching somebody's dialect would
+      // be a worse surprise than the drop, so the remedy is stated instead.
+      const warnings = [
+        ...describeDroppedRelationships(result.droppedRelationships),
+        ...describeResolvedAway(
+          "enum",
+          parsed.enums,
+          state.enums,
+          state.database,
+          "Switch the diagram to postgresql (set_database) and import again to keep them.",
+        ),
+      ];
+
       return {
         success: true,
         message: "DBML imported successfully",
         imported: {
-          tableCount: parsed.tables?.length || 0,
-          relationshipCount: parsed.relationships?.length || 0,
-          enumCount: parsed.enums?.length || 0,
+          tableCount: state.tables.length,
+          relationshipCount: state.relationships.length,
+          enumCount: state.enums.length,
         },
+        ...(warnings.length > 0 ? { warnings } : {}),
       };
     } catch (error) {
       this.logger.error("Failed to import DBML", error);

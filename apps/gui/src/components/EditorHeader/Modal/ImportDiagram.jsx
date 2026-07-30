@@ -110,6 +110,23 @@ export default function ImportDiagram({ setImportData, error, setError, importFr
     }
   };
 
+  /**
+   * DBML NAMES NO DIALECT — `fromDBML` returns no `database` key at all — so the
+   * import lands under the CURRENT diagram's dialect: `Modal.jsx`'s
+   * `overwriteDiagram` keys `resolveEnumsTypes` and its DOC op off `database`
+   * and never calls `setDatabase`. Hence no `jsonObject.database !== database`
+   * check on this path: there is nothing to compare.
+   *
+   * SAME SEMANTICS AS THE MCP TOOL, deliberately: `import_dbml`
+   * (apps/backend/src/mcp/primitives/essential/tools/import-dbml.tool.ts) fills
+   * the op's `database` with `parsed.database ?? <current state's dialect>` for
+   * exactly this reason — an import must not re-dialect somebody's diagram
+   * behind their back. The consequence is shared too: a dialect without enums
+   * drops the file's `enum` blocks (../../../utils/enumsTypes.js), AND SO IS THE
+   * REPORTING NOW — `overwriteDiagram` in ./Modal.jsx toasts that drop where it
+   * happens (the enums are resolved there, not here), the same warning the tool
+   * returns. This path used to be the silent one.
+   */
   const loadDBMLData = (e) => {
     try {
       setImportData(fromDBML(e.target.result));
