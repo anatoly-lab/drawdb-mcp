@@ -11,6 +11,7 @@
 import { DiagramCoreError } from "../errors.js";
 import type { OpOf } from "../ops.js";
 import type { RelationshipsSlice } from "../slices.js";
+import { hasEntityWithId } from "../state.js";
 import { assertUniqueId } from "./duplicate-id.js";
 
 export function applyAddRelationship<S extends RelationshipsSlice>(
@@ -43,7 +44,20 @@ export function applyUpdateRelationship<S extends RelationshipsSlice>(
   state: S,
   op: OpOf<"updateRelationship">,
 ): S {
-  // Plain map — unknown id is a silent no-op today. Kept.
+  // DELIBERATELY STRICTER THAN THE GUI CONTEXT THIS WAS PORTED FROM — see
+  // `applyUpdateField` (./fields.ts) for the full argument. The plain map this
+  // replaces made an unknown id a silent no-op, so `update_relationship`
+  // reported success for a typo'd id. `DiagramContextProvider.updateRelationship`
+  // now carries that tolerance at the call site, asking `hasEntityWithId` before
+  // it enters the `setRelationships` updater.
+  //
+  // Message and `details` parity with `applyDeleteRelationship` below.
+  if (!hasEntityWithId(state.relationships, op.id)) {
+    throw new DiagramCoreError("NOT_FOUND", `Relationship with id "${op.id}" not found`, {
+      id: op.id,
+    });
+  }
+
   return {
     ...state,
     relationships: state.relationships.map((r) => (r.id === op.id ? { ...r, ...op.updates } : r)),
@@ -62,8 +76,9 @@ export function applyDeleteRelationship<S extends RelationshipsSlice>(
   //   - addToHistory: false -> SILENT no-op (the filter simply matches
   //     nothing).
   // Both are accidents of the undo bookkeeping rather than intent; a delete
-  // that addressed nothing is an error, so the core reports it as one.
-  if (!state.relationships.some((r) => r.id === op.id)) {
+  // that addressed nothing is an error, so the core reports it as one — on the
+  // same `hasEntityWithId` condition `applyUpdateRelationship` accepts.
+  if (!hasEntityWithId(state.relationships, op.id)) {
     throw new DiagramCoreError("NOT_FOUND", `Relationship with id "${op.id}" not found`, {
       id: op.id,
     });

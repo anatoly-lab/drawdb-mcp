@@ -8,6 +8,7 @@ import {
   applyUpdateField,
   applyUpdateRelationship,
   applyUpdateTable,
+  hasEntityWithId,
   hasField,
 } from "@drawdb-mcp/diagram-core";
 import { Action, DB, ObjectType } from "../data/constants";
@@ -180,8 +181,10 @@ export default function DiagramContextProvider({ children }) {
     setTables((prevT) =>
       // Tolerant: a concurrent delete may already have removed the table
       // between validation and commit, which was the old filter's silent
-      // no-op rather than a render-killing throw.
-      prevT.some((t) => t.id === id)
+      // no-op rather than a render-killing throw. Through `hasEntityWithId`,
+      // core's own accept condition — the same predicate `applyDeleteTable`
+      // gates on, so this cannot skip an id core would have taken.
+      hasEntityWithId(prevT, id)
         ? applyDeleteTable({ tables: prevT, relationships }, op).tables
         : prevT,
     );
@@ -198,10 +201,35 @@ export default function DiagramContextProvider({ children }) {
   };
 
   const updateTable = (id, updatedValues) => {
-    setTables(
-      (prev) =>
-        applyUpdateTable({ tables: prev }, { type: "updateTable", id, updates: updatedValues })
-          .tables,
+    setTables((prev) =>
+      // Tolerant for exactly the reasons `updateField` below spells out: core
+      // REJECTS an unknown id (NOT_FOUND, so `update_table` cannot report
+      // success for a typo) and a throw inside a state updater kills the render
+      // instead of reaching a caller. `hasEntityWithId` is core's own accept
+      // condition (diagram-core's state.ts, shared with `applyUpdateTable`), so
+      // this skip cannot drift into refusing an id core would take.
+      //
+      // IN-UPDATER, not pre-validated against the render snapshot: an `addTable`
+      // push and an `updateTable` push for that same table can land in ONE React
+      // batch, and `tables` is a render snapshot one commit behind the `prev`
+      // this updater is given — so a pre-check would false-reject an id the
+      // updater is about to find. Functional updaters compose; snapshots do not.
+      // (Same trap `useFieldHandlers.js` documents for `updateField`.)
+      //
+      // `submitOp` stays UNCONDITIONAL, like `updateField`'s: the backend is the
+      // authority, and this guard cannot tell its TWO firing reasons apart — a
+      // `prev` that is merely behind (the batched-push case above, where the
+      // backend already holds the table) versus an id nothing can address any
+      // more (`updateRelationship` below names the concrete instance of that).
+      // Only the first is safe to swallow, so neither is. The corollary, same as
+      // `updateField`'s: in the second case the op ships, the backend rejects it,
+      // and that costs a `pullDiagram` repair and the undo/redo stacks with it
+      // (see sync/SyncBridge.jsx). Narrowing the window is the job of whoever
+      // recorded the stale address, not of this guard.
+      hasEntityWithId(prev, id)
+        ? applyUpdateTable({ tables: prev }, { type: "updateTable", id, updates: updatedValues })
+            .tables
+        : prev,
     );
     submitOp({ type: "updateTable", id, updates: updatedValues });
   };
@@ -374,8 +402,9 @@ export default function DiagramContextProvider({ children }) {
     applyDeleteRelationship({ relationships }, op);
     setRelationships((prev) =>
       // Tolerant: a concurrent delete may already have removed it between
-      // validation and commit, which was the old filter's silent no-op.
-      prev.some((r) => r.id === id)
+      // validation and commit, which was the old filter's silent no-op. Same
+      // `hasEntityWithId` core's `applyDeleteRelationship` gates on.
+      hasEntityWithId(prev, id)
         ? applyDeleteRelationship({ relationships: prev }, op).relationships
         : prev,
     );
@@ -391,12 +420,22 @@ export default function DiagramContextProvider({ children }) {
   };
 
   const updateRelationship = (id, updatedValues) => {
-    setRelationships(
-      (prev) =>
-        applyUpdateRelationship(
-          { relationships: prev },
-          { type: "updateRelationship", id, updates: updatedValues },
-        ).relationships,
+    setRelationships((prev) =>
+      // Tolerant, same shape and same reasons as `updateTable` above: core
+      // REJECTS an unknown id and a throw from inside a state updater kills the
+      // render. The one caller that can reach it with a stale id is
+      // ControlPanel's undo/redo, which replays a RECORDED `a.rid` — a
+      // relationship the diagram may no longer hold (a table deletion cascades
+      // its relationships away without touching the entries that address them).
+      // That is the UNADDRESSABLE-ID half of `updateTable`'s corollary, and the
+      // half that pays for it: the `submitOp` below still ships, the backend
+      // still rejects it, and the repair takes the undo/redo stacks with it.
+      hasEntityWithId(prev, id)
+        ? applyUpdateRelationship(
+            { relationships: prev },
+            { type: "updateRelationship", id, updates: updatedValues },
+          ).relationships
+        : prev,
     );
     submitOp({ type: "updateRelationship", id, updates: updatedValues });
   };

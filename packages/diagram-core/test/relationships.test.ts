@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { applyOp, Cardinality, Constraint } from "../src/index.js";
+import {
+  applyOp,
+  Cardinality,
+  Constraint,
+  DiagramCoreError,
+  hasEntityWithId,
+} from "../src/index.js";
 import { expectNoMutation, relationship, stateWith, table } from "./helpers.js";
 
 describe("addRelationship", () => {
@@ -76,14 +82,44 @@ describe("updateRelationship", () => {
     expect(next.relationships[0]).toMatchObject({ cardinality: "one_to_one", name: "fk_renamed" });
   });
 
-  it("is a SILENT no-op for an unknown id (GUI parity)", () => {
+  it("REJECTS an unknown id (the MCP tool must not report success)", () => {
+    // Used to be a silent no-op for GUI parity; `update_relationship` then
+    // answered "Relationship <id> updated successfully" having changed nothing.
+    // The GUI keeps its tolerance at the call site — ../src/apply/relationships.ts.
     const state = stateWith({ relationships: [relationship("r1")] });
-    const { state: next } = applyOp(state, {
-      type: "updateRelationship",
-      id: "ghost",
-      updates: { name: "x" },
-    });
-    expect(next.relationships).toEqual(state.relationships);
+    const op = { type: "updateRelationship", id: "ghost", updates: { name: "x" } } as const;
+    expect(() => applyOp(state, op)).toThrow(DiagramCoreError);
+    // Message parity with deleteRelationship.
+    expect(() => applyOp(state, op)).toThrow('Relationship with id "ghost" not found');
+    try {
+      applyOp(state, op);
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toBeInstanceOf(DiagramCoreError);
+      expect((error as DiagramCoreError).code).toBe("NOT_FOUND");
+      expect((error as DiagramCoreError).details).toEqual({ id: "ghost" });
+    }
+  });
+
+  it("is EXACTLY hasEntityWithId's accept condition", () => {
+    // DiagramContextProvider.updateRelationship skips the reducer when the
+    // predicate is false, so the two must agree on every id.
+    const state = stateWith({ relationships: [relationship("r1")] });
+    for (const id of ["r1", "ghost", ""]) {
+      const op = { type: "updateRelationship", id, updates: { name: "renamed" } } as const;
+      if (hasEntityWithId(state.relationships, id)) {
+        expect(applyOp(state, op).state.relationships).not.toEqual(state.relationships);
+      } else {
+        expect(() => applyOp(state, op)).toThrow(DiagramCoreError);
+      }
+    }
+  });
+
+  it("does not mutate the input state", () => {
+    const state = stateWith({ relationships: [relationship("r1")] });
+    expectNoMutation(state, () =>
+      applyOp(state, { type: "updateRelationship", id: "r1", updates: { name: "renamed" } }),
+    );
   });
 });
 

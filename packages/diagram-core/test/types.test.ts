@@ -7,10 +7,11 @@ import {
   createEmptyState,
   DB,
   DiagramCoreError,
+  hasEntityWithId,
   resolveDeps,
 } from "../src/index.js";
 import type { DrawDBType, OpOf } from "../src/index.js";
-import { expectNoMutation, stateWith, testDeps } from "./helpers.js";
+import { expectNoMutation, seqIds, stateWith, testDeps } from "./helpers.js";
 
 const typeEntity = (id: string, overrides: Partial<DrawDBType> = {}): DrawDBType => ({
   id,
@@ -113,21 +114,72 @@ describe("updateType", () => {
   it("matches by STRING id only — the GUI's numeric/index shim is NOT ported", () => {
     // TypesContextProvider accepts a numeric id as an ARRAY INDEX for
     // TypeField.jsx's benefit. Nothing on the wire can send that (op ids are
-    // z.string()), so the domain keeps one meaning of "id".
-    const state = stateWith({ types: [typeEntity("abc")] });
-    const { state: next } = applyOp(state, {
-      type: "updateType",
-      id: "0",
-      updates: { name: "byIndex" },
-    });
-    expect(next.types).toEqual(state.types);
+    // z.string()), so the domain keeps one meaning of "id" — and "0" is
+    // therefore an unknown id here, not "the first type". The index mode never
+    // reaches this reducer: the provider's `typeof id === "number"` branch
+    // returns before it, shipping a whole-collection SET instead.
+    expect(() =>
+      applyOp(stateWith({ types: [typeEntity("abc")] }), {
+        type: "updateType",
+        id: "0",
+        updates: { name: "byIndex" },
+      }),
+    ).toThrow('Type with id "0" not found');
   });
 
-  it("is a SILENT no-op for an unknown id (useTypeHandlers.js does not pre-validate)", () => {
+  it("REJECTS an unknown id (the MCP tool must not report success)", () => {
+    // Used to be a silent no-op for GUI parity; `update_type` then answered
+    // "Type <id> updated successfully" having changed nothing. The GUI keeps its
+    // tolerance at its two call sites — see ../src/apply/types.ts. Note this is
+    // still not `useTypeHandlers.js` pre-validating, which it does not.
     const state = stateWith({ types: [typeEntity("abc")] });
-    expect(
-      applyOp(state, { type: "updateType", id: "ghost", updates: { name: "x" } }).state.types,
-    ).toEqual(state.types);
+    const op = { type: "updateType", id: "ghost", updates: { name: "x" } } as const;
+    expect(() => applyOp(state, op)).toThrow(DiagramCoreError);
+    // Message parity with deleteType.
+    expect(() => applyOp(state, op)).toThrow('Type with id "ghost" not found');
+    try {
+      applyOp(state, op);
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toBeInstanceOf(DiagramCoreError);
+      expect((error as DiagramCoreError).code).toBe("NOT_FOUND");
+      expect((error as DiagramCoreError).details).toEqual({ id: "ghost" });
+    }
+  });
+
+  it("rejects an unknown id WITHOUT consuming the id generator", () => {
+    // The guard runs before the type-field back-fill on purpose:
+    // TypesContextProvider pins a REPLAYING generator across React's repeat
+    // invocations of its updater, and an op that cannot land must not leave that
+    // sequence advanced. `fields` here would otherwise have taken "id1".
+    const generateId = seqIds();
+    expect(() =>
+      applyUpdateType(
+        stateWith({ types: [typeEntity("abc")] }),
+        {
+          type: "updateType",
+          id: "ghost",
+          updates: { fields: [{ name: "street", type: "TEXT" }] },
+        },
+        resolveDeps({ generateId }),
+      ),
+    ).toThrow(DiagramCoreError);
+    expect(generateId()).toBe("id1");
+  });
+
+  it("is EXACTLY hasEntityWithId's accept condition", () => {
+    // TypesContextProvider.updateType skips the reducer — in BOTH the `setTypes`
+    // updater and the derived SET — when the predicate is false, so the two must
+    // agree on every id.
+    const state = stateWith({ types: [typeEntity("abc")] });
+    for (const id of ["abc", "ghost", "0", ""]) {
+      const op = { type: "updateType", id, updates: { name: "renamed" } } as const;
+      if (hasEntityWithId(state.types, id)) {
+        expect(applyOp(state, op).state.types).not.toEqual(state.types);
+      } else {
+        expect(() => applyOp(state, op)).toThrow(DiagramCoreError);
+      }
+    }
   });
 
   it("no-ops instead of throwing when `updates` is missing entirely", () => {

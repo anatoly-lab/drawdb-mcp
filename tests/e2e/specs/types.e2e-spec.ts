@@ -6,10 +6,31 @@ interface ToolResult {
   success?: boolean;
   message?: string;
   typeId?: string;
+  json?: string;
   summary?: { typeCount?: number; database?: string };
   sql?: string;
   data?: { sql?: string };
   [k: string]: unknown;
+}
+
+interface ExportedType {
+  id: string;
+  name: string;
+  fields: { id?: string; name: string; type: string }[];
+}
+
+/**
+ * The composite types the backend actually holds.
+ *
+ * `get_diagram` reports only a `typeCount`, so it cannot tell "refused the edit"
+ * from "applied it to the wrong type". `export_diagram` serialises the whole
+ * authoritative state, which can.
+ */
+function readTypes(): ExportedType[] {
+  const exported = callTool("export_diagram", { formatted: false }) as ToolResult;
+  expect(exported.success).toBe(true);
+  const diagram = JSON.parse(String(exported.json)) as { types?: ExportedType[] };
+  return diagram.types ?? [];
 }
 
 describe("Types (PostgreSQL composite)", () => {
@@ -128,6 +149,99 @@ describe("Types (PostgreSQL composite)", () => {
       const diagram = callTool("get_diagram", {}) as ToolResult;
       expect(diagram.summary?.database).toBe("postgresql");
       expect(diagram.summary?.typeCount).toBe(1);
+    });
+  });
+
+  // `update_type` used to be a write that could not fail: the core reducer
+  // treated an unknown id as a silent no-op (GUI parity), so the tool answered
+  // `Type <id> updated successfully` having changed nothing.
+  //
+  // TYPES ARE THE ONE ENTITY WITH TWO ADDRESSING MODES, and only one of them can
+  // ever arrive here: `TypesContextProvider` reads a NUMERIC id as an array
+  // index for TypeField.jsx's benefit, but nothing on the wire can express that
+  // (op ids are `z.string()`), so over MCP an id is always a nanoid — and "0" is
+  // an unknown one, not "the first type". The `"0"` case below is what pins that.
+  //
+  // See specs/tables.e2e-spec.ts for why `{ success: false, message }` and not a
+  // throw is what a refusal looks like from here.
+  describe("unknown-id rejection", () => {
+    beforeEach(() => {
+      resetDiagram();
+      callTool("set_database", { database: "postgresql" });
+    });
+
+    it("refuses update_type for a bogus typeId", () => {
+      const add = callTool("add_type", {
+        name: "point_type",
+        fields: [{ name: "x", type: "NUMERIC" }],
+      }) as ToolResult;
+      expect(add.success).toBe(true);
+
+      const upd = callTool("update_type", {
+        typeId: "nosuchtype",
+        fields: [
+          { name: "x", type: "NUMERIC" },
+          { name: "y", type: "NUMERIC" },
+        ],
+      }) as ToolResult;
+      expect(upd.success).toBe(false);
+      expect(String(upd.message)).toMatch(/not found/i);
+
+      // No partial write: the real type kept its name AND its single field, even
+      // though a `fields` update is the one payload shape that rewrites the whole
+      // field list. That the refusal also does not CONSUME the id generator on
+      // its way out is not observable from here (ids are nanoids, and this reads
+      // names); it is pinned by "rejects an unknown id WITHOUT consuming the id
+      // generator" in packages/diagram-core/test/types.test.ts.
+      const types = readTypes();
+      expect(types.map((t) => t.name)).toEqual(["point_type"]);
+      expect(types[0]?.fields.map((f) => f.name)).toEqual(["x"]);
+    });
+
+    it("refuses a numeric-looking typeId: over MCP an id is never an index", () => {
+      const add = callTool("add_type", {
+        name: "point_type",
+        fields: [{ name: "x", type: "NUMERIC" }],
+      }) as ToolResult;
+      expect(add.success).toBe(true);
+
+      const upd = callTool("update_type", { typeId: "0", name: "byIndex" }) as ToolResult;
+      expect(upd.success).toBe(false);
+      expect(String(upd.message)).toMatch(/not found/i);
+      expect(readTypes().map((t) => t.name)).toEqual(["point_type"]);
+    });
+
+    it("accepts the same update once the id is the real one", () => {
+      // The refusal is about the ADDRESS, not the payload.
+      const add = callTool("add_type", {
+        name: "point_type",
+        fields: [{ name: "x", type: "NUMERIC" }],
+      }) as ToolResult;
+      const typeId = String(add.typeId);
+      const fields = [
+        { name: "x", type: "NUMERIC" },
+        { name: "y", type: "NUMERIC" },
+      ];
+      expect(
+        (callTool("update_type", { typeId: "nosuchtype", fields }) as ToolResult).success,
+      ).toBe(false);
+
+      expect((callTool("update_type", { typeId, fields }) as ToolResult).success).toBe(true);
+      expect(readTypes()[0]?.fields.map((f) => f.name)).toEqual(["x", "y"]);
+    });
+
+    it("refuses update_type for a type that was deleted", () => {
+      const add = callTool("add_type", {
+        name: "tmp_type",
+        fields: [{ name: "val", type: "INTEGER" }],
+      }) as ToolResult;
+      const typeId = String(add.typeId);
+      expect((callTool("delete_type", { typeId }) as ToolResult).success).toBe(true);
+
+      const upd = callTool("update_type", { typeId, name: "renamed" }) as ToolResult;
+      expect(upd.success).toBe(false);
+      expect(String(upd.message)).toMatch(/not found/i);
+      expect(readTypes()).toEqual([]);
     });
   });
 

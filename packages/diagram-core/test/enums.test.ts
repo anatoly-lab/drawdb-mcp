@@ -6,6 +6,7 @@ import {
   createEmptyState,
   DB,
   DiagramCoreError,
+  hasEntityWithId,
   resolveDeps,
 } from "../src/index.js";
 import type { DrawDBEnum } from "../src/index.js";
@@ -86,14 +87,58 @@ describe("updateEnum", () => {
     expect(next.enums[1]).toEqual({ id: "def", name: "status", values: ["a", "b"] });
   });
 
-  it("is a SILENT no-op for an unknown id (useEnumHandlers.js does not pre-validate)", () => {
+  it("REJECTS an unknown id (the MCP tool must not report success)", () => {
+    // Used to be a silent no-op for GUI parity; `update_enum` then answered
+    // "Enum <id> updated successfully" having changed nothing. The GUI keeps its
+    // tolerance INSIDE its `setEnums` updater — see ../src/apply/enums.ts, and
+    // note this is not the same thing as `useEnumHandlers.js` pre-validating,
+    // which it still does not.
     const state = stateWith({ enums: [enumEntity("abc")] });
-    const { state: next } = applyOp(state, {
-      type: "updateEnum",
-      id: "ghost",
-      updates: { name: "x" },
-    });
-    expect(next.enums).toEqual(state.enums);
+    const op = { type: "updateEnum", id: "ghost", updates: { name: "x" } } as const;
+    expect(() => applyOp(state, op)).toThrow(DiagramCoreError);
+    // Message parity with deleteEnum.
+    expect(() => applyOp(state, op)).toThrow('Enum with id "ghost" not found');
+    try {
+      applyOp(state, op);
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toBeInstanceOf(DiagramCoreError);
+      expect((error as DiagramCoreError).code).toBe("NOT_FOUND");
+      expect((error as DiagramCoreError).details).toEqual({ id: "ghost" });
+    }
+  });
+
+  it("rejects a NUMERIC-looking id: enum ids are strings, never parseInt'd", () => {
+    // The index model belongs to areas/notes. An enum whose id is the nanoid
+    // "abc" is not reachable as "0" just because it is first in the array.
+    expect(() =>
+      applyOp(stateWith({ enums: [enumEntity("abc")] }), {
+        type: "updateEnum",
+        id: "0",
+        updates: { name: "x" },
+      }),
+    ).toThrow('Enum with id "0" not found');
+  });
+
+  it("is EXACTLY hasEntityWithId's accept condition", () => {
+    // EnumsContextProvider.updateEnum skips the reducer when the predicate is
+    // false, so the two must agree on every id.
+    const state = stateWith({ enums: [enumEntity("abc")] });
+    for (const id of ["abc", "ghost", "0", ""]) {
+      const op = { type: "updateEnum", id, updates: { name: "renamed" } } as const;
+      if (hasEntityWithId(state.enums, id)) {
+        expect(applyOp(state, op).state.enums).not.toEqual(state.enums);
+      } else {
+        expect(() => applyOp(state, op)).toThrow(DiagramCoreError);
+      }
+    }
+  });
+
+  it("does not mutate the input state", () => {
+    const state = stateWith({ enums: [enumEntity("abc")] });
+    expectNoMutation(state, () =>
+      applyOp(state, { type: "updateEnum", id: "abc", updates: { name: "renamed" } }),
+    );
   });
 });
 

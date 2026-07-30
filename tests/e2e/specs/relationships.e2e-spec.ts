@@ -4,14 +4,37 @@ import { assertMatchesFixture } from "../helpers/fixtures";
 
 interface ToolResult {
   success?: boolean;
+  message?: string;
   tableId?: string;
   fieldId?: string;
   fieldIds?: { name: string; id: string }[];
   relationshipId?: string;
+  json?: string;
   summary?: { relationshipCount?: number };
   sql?: string;
   data?: { sql?: string };
   [k: string]: unknown;
+}
+
+interface ExportedRelationship {
+  id: string;
+  name: string;
+  cardinality: string;
+}
+
+/**
+ * The relationships the backend actually holds.
+ *
+ * `get_diagram` reports only a `relationshipCount`, so it cannot tell "refused
+ * the edit" from "applied it to the wrong relationship" — or from a PARTIAL
+ * write that left the count alone. `export_diagram` serialises the whole
+ * authoritative state, which can.
+ */
+function readRelationships(): ExportedRelationship[] {
+  const exported = callTool("export_diagram", { formatted: false }) as ToolResult;
+  expect(exported.success).toBe(true);
+  const diagram = JSON.parse(String(exported.json)) as { relationships?: ExportedRelationship[] };
+  return diagram.relationships ?? [];
 }
 
 function setupTwoTables(): {
@@ -110,6 +133,105 @@ describe("Relationships", () => {
 
       const diagram = callTool("get_diagram", {}) as ToolResult;
       expect(diagram.summary?.relationshipCount).toBe(0);
+    });
+  });
+
+  // `update_relationship` used to be a write that could not fail: the core
+  // reducer treated an unknown id as a silent no-op (GUI parity), so the tool
+  // answered `Relationship <id> updated successfully` having changed nothing. See
+  // specs/tables.e2e-spec.ts for why `{ success: false, message }` and not a
+  // throw is what a refusal looks like from here.
+  describe("unknown-id rejection", () => {
+    beforeEach(() => {
+      resetDiagram();
+    });
+
+    it("refuses update_relationship for a bogus relationshipId", () => {
+      const ids = setupTwoTables();
+      const rel = callTool("add_relationship", {
+        name: "fk1",
+        startTableId: ids.itemsTableId,
+        startFieldId: ids.itemsOrderIdFieldId,
+        endTableId: ids.ordersTableId,
+        endFieldId: ids.ordersIdFieldId,
+        cardinality: "many_to_one",
+      }) as ToolResult;
+      expect(rel.success).toBe(true);
+
+      const upd = callTool("update_relationship", {
+        relationshipId: "nosuchrelationship",
+        cardinality: "one_to_one",
+      }) as ToolResult;
+      expect(upd.success).toBe(false);
+      expect(String(upd.message)).toMatch(/not found/i);
+
+      // No partial write: the real relationship is still there, and still
+      // `many_to_one`. The refused update asked for `one_to_one`, so the count
+      // alone would have passed on a write that landed anyway.
+      const rels = readRelationships();
+      expect(rels).toHaveLength(1);
+      expect(rels[0]?.id).toBe(String(rel.relationshipId));
+      expect(rels[0]?.name).toBe("fk1");
+      expect(rels[0]?.cardinality).toBe("many_to_one");
+    });
+
+    it("accepts the same update once the id is the real one", () => {
+      // The refusal is about the ADDRESS, not the payload.
+      const ids = setupTwoTables();
+      const rel = callTool("add_relationship", {
+        name: "fk1",
+        startTableId: ids.itemsTableId,
+        startFieldId: ids.itemsOrderIdFieldId,
+        endTableId: ids.ordersTableId,
+        endFieldId: ids.ordersIdFieldId,
+        cardinality: "many_to_one",
+      }) as ToolResult;
+      const relationshipId = rel.relationshipId as string;
+      expect(
+        (
+          callTool("update_relationship", {
+            relationshipId: "nosuchrelationship",
+            cardinality: "one_to_one",
+          }) as ToolResult
+        ).success,
+      ).toBe(false);
+
+      expect(
+        (
+          callTool("update_relationship", {
+            relationshipId,
+            cardinality: "one_to_one",
+          }) as ToolResult
+        ).success,
+      ).toBe(true);
+      expect(readRelationships()[0]?.cardinality).toBe("one_to_one");
+    });
+
+    it("refuses update_relationship for one the delete_table cascade removed", () => {
+      // The relationship id was real, and nothing addressed it directly to make
+      // it go: deleting a table drops every relationship touching it. A stale id
+      // must not read as a successful edit afterwards.
+      const ids = setupTwoTables();
+      const rel = callTool("add_relationship", {
+        name: "fk1",
+        startTableId: ids.itemsTableId,
+        startFieldId: ids.itemsOrderIdFieldId,
+        endTableId: ids.ordersTableId,
+        endFieldId: ids.ordersIdFieldId,
+      }) as ToolResult;
+      const relationshipId = rel.relationshipId as string;
+
+      expect((callTool("delete_table", { tableId: ids.ordersTableId }) as ToolResult).success).toBe(
+        true,
+      );
+      expect((callTool("get_diagram", {}) as ToolResult).summary?.relationshipCount).toBe(0);
+
+      const upd = callTool("update_relationship", {
+        relationshipId,
+        cardinality: "one_to_one",
+      }) as ToolResult;
+      expect(upd.success).toBe(false);
+      expect(String(upd.message)).toMatch(/not found/i);
     });
   });
 

@@ -9,6 +9,15 @@
 // which still edits by index; nothing on the wire can express it (op ids are
 // `z.string()`). Keeping the shim GUI-side keeps the domain single-meaning —
 // an id is an id. See CLAUDE.md "Common Gotchas".
+//
+// THAT IS ALSO WHY `applyUpdateType`'s NOT_FOUND GUARD CANNOT BREAK THE INDEX
+// MODE: `TypesContextProvider.updateType` and `.deleteType` branch on
+// `typeof id === "number"` and never reach this module, each handling the index
+// itself — `updateType` with `prev.map((item, index) => ...)`, `deleteType` with
+// `prev.filter((e, i) => i !== id)` — and shipping the resulting ARRAY (nothing
+// on the wire can address a type by index). So an index-addressed call never
+// becomes an "unknown id" here — only the string-id branch reaches these
+// reducers, and for it a missing id really is one.
 
 import { supportsTypes } from "../constants.js";
 import type { DiagramCoreDeps } from "../deps.js";
@@ -16,6 +25,7 @@ import { DiagramCoreError } from "../errors.js";
 import type { OpOf } from "../ops.js";
 import type { DrawDBType, DrawDBTypeField } from "../schemas.js";
 import type { DatabaseSlice, TypesSlice } from "../slices.js";
+import { hasEntityWithId } from "../state.js";
 import { assertUniqueId } from "./duplicate-id.js";
 
 /**
@@ -73,11 +83,29 @@ export function applyUpdateType<S extends TypesSlice>(
   op: OpOf<"updateType">,
   deps: DiagramCoreDeps,
 ): S {
+  // DELIBERATELY STRICTER THAN THE GUI CONTEXT THIS WAS PORTED FROM — see
+  // `applyUpdateField` (./fields.ts) for the full argument. The plain map this
+  // replaces made an unknown id a silent no-op, so `update_type` reported
+  // success for a typo'd id. The tolerance now lives at the GUI's two call
+  // sites, BOTH inside `TypesContextProvider.updateType`'s string-id branch (the
+  // `setTypes` updater and the derived-SET it ships when `updates.fields` is
+  // present); the module header explains why the index branch never gets here.
+  //
+  // FIRST, BEFORE THE FIELD-ID BACK-FILL BELOW: an op that cannot land must not
+  // consume `deps.generateId` on its way out, or a caller replaying a pinned
+  // generator (`utils/diagramCore.js` `replayingIds`) would be left mid-sequence.
+  //
+  // Message and `details` parity with `applyDeleteType` below.
+  if (!hasEntityWithId(state.types, op.id)) {
+    throw new DiagramCoreError("NOT_FOUND", `Type with id "${op.id}" not found`, { id: op.id });
+  }
+
   // useTypeHandlers.js back-fills nanoid ids on incoming type fields so they
   // match the GUI data model; fields that already carry one are untouched.
   // `?.`: the old handler used `params.updates?.fields` — contexts call this
   // directly (bypassing parseOp), so a missing `updates` must stay a no-op,
-  // same as applyUpdateField.
+  // same as applyUpdateField. That tolerance is about a missing PAYLOAD on an
+  // address that RESOLVES, and is unaffected by the id guard above.
   const updates = op.updates?.fields
     ? {
         ...op.updates,
@@ -87,7 +115,6 @@ export function applyUpdateType<S extends TypesSlice>(
       }
     : op.updates;
 
-  // No pre-validation (functional updates) — unknown id is a silent no-op.
   return {
     ...state,
     types: state.types.map((t) => (t.id === op.id ? { ...t, ...updates } : t)),
@@ -95,7 +122,8 @@ export function applyUpdateType<S extends TypesSlice>(
 }
 
 export function applyDeleteType<S extends TypesSlice>(state: S, op: OpOf<"deleteType">): S {
-  if (!state.types.some((t) => t.id === op.id)) {
+  // Same accept condition as `applyUpdateType` above, through the same predicate.
+  if (!hasEntityWithId(state.types, op.id)) {
     throw new DiagramCoreError("NOT_FOUND", `Type with id "${op.id}" not found`, { id: op.id });
   }
   return { ...state, types: state.types.filter((t) => t.id !== op.id) };

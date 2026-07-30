@@ -81,6 +81,67 @@ describe("Tables", () => {
     });
   });
 
+  // `update_table` used to be a write that could not fail. The core reducer
+  // treated an unknown id as a silent no-op (GUI parity), so the tool answered
+  // `Table <id> updated successfully` having changed nothing — the worst possible
+  // answer for a caller that types ids by hand and has only the tool's word for
+  // what happened. It now rejects the address.
+  //
+  // A FAILED TOOL CALL IS NOT A THROW here: the MCP layer answers `isError`, and
+  // `callTool` surfaces that as `{ success: false, message }` (see
+  // helpers/mcp.ts). Assert on both — a spec that only checked `success` would
+  // pass just as happily on an unrelated failure — and then read the diagram
+  // back, because "reported an error" and "changed nothing" are two claims.
+  describe("unknown-id rejection", () => {
+    beforeEach(() => {
+      resetDiagram();
+    });
+
+    it("refuses update_table for a bogus tableId", () => {
+      const add = callTool("add_table", { name: "keepme" }) as ToolResult;
+      expect(add.success).toBe(true);
+
+      const upd = callTool("update_table", {
+        tableId: "nosuchtable",
+        name: "renamed",
+      }) as ToolResult;
+      expect(upd.success).toBe(false);
+      expect(String(upd.message)).toMatch(/not found/i);
+
+      // No partial write: the real table is untouched and still readable.
+      const got = callTool("get_table", { tableName: "keepme" }) as ToolResult;
+      expect(got.success).toBe(true);
+      expect(got.table?.name).toBe("keepme");
+    });
+
+    it("accepts the same update once the id is the real one", () => {
+      // The refusal is about the ADDRESS, not the payload — same `name`, same
+      // diagram, real id.
+      const add = callTool("add_table", { name: "old_name" }) as ToolResult;
+      const tableId = add.tableId as string;
+      expect(
+        (callTool("update_table", { tableId: "nosuchtable", name: "new_name" }) as ToolResult)
+          .success,
+      ).toBe(false);
+
+      const upd = callTool("update_table", { tableId, name: "new_name" }) as ToolResult;
+      expect(upd.success).toBe(true);
+      expect((callTool("get_table", { tableId }) as ToolResult).table?.name).toBe("new_name");
+    });
+
+    it("refuses update_table for a table that was deleted", () => {
+      // The id was real once. Nothing about the tool's answer may depend on that
+      // — a stale id is as unaddressable as a typo'd one.
+      const add = callTool("add_table", { name: "temporary" }) as ToolResult;
+      const tableId = add.tableId as string;
+      expect((callTool("delete_table", { tableId }) as ToolResult).success).toBe(true);
+
+      const upd = callTool("update_table", { tableId, name: "renamed" }) as ToolResult;
+      expect(upd.success).toBe(false);
+      expect(String(upd.message)).toMatch(/not found/i);
+    });
+  });
+
   describe("golden-file", () => {
     beforeEach(() => {
       resetDiagram();

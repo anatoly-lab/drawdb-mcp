@@ -69,13 +69,13 @@ export function applyUpdateField<S extends DatabaseSlice & TablesSlice>(
   // strictly OUTSIDE the updater as well, because they have a caller to throw
   // to and a second slice to keep consistent.)
   //
-  // THE `update*` FAMILY IS SPLIT ON STRICTNESS, knowingly. updateArea,
-  // updateNote and now updateField reject an unknown id; applyUpdateTable
-  // (./tables.ts), applyUpdateRelationship (./relationships.ts),
-  // applyUpdateEnum (./enums.ts) and applyUpdateType (./types.ts) are still
-  // tolerant, so those four tools still report success for a typo'd id over
-  // MCP. Deliberately out of scope here rather than tracked anywhere but this
-  // comment: each one needs its own GUI call-site guard and e2e coverage.
+  // THE WHOLE `update*` FAMILY NOW REJECTS AN UNKNOWN ID, on this same split:
+  // updateArea and updateNote through `findArea`/`findNote` (./areas.ts,
+  // ./notes.ts), and applyUpdateTable (./tables.ts), applyUpdateRelationship
+  // (./relationships.ts), applyUpdateEnum (./enums.ts) and applyUpdateType
+  // (./types.ts) through `hasEntityWithId` — the flat, single-collection
+  // counterpart of `hasField`, documented in ../state.ts. So no `update_*` tool
+  // can report success for an id it never found.
   //
   // `hasField` is the acceptance test, and the same one the GUI's two call
   // sites use, so the guard cannot drift from their skip condition.

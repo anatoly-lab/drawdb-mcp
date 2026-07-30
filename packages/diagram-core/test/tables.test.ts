@@ -6,6 +6,7 @@ import {
   createEmptyState,
   DB,
   DiagramCoreError,
+  hasEntityWithId,
   resolveDeps,
   selectTable,
 } from "../src/index.js";
@@ -128,14 +129,38 @@ describe("updateTable", () => {
     expect(next.tables[0]).toEqual(state.tables[0]);
   });
 
-  it("is a SILENT no-op for an unknown id (GUI parity: plain map, no guard)", () => {
+  it("REJECTS an unknown id (the MCP tool must not report success)", () => {
+    // Used to be a silent no-op for GUI parity; `update_table` then answered
+    // "Table <id> updated successfully" having changed nothing. The GUI keeps
+    // its tolerance at the call site instead — see ../src/apply/tables.ts.
     const state = stateWith({ tables: [table("t1")] });
-    const { state: next } = applyOp(state, {
-      type: "updateTable",
-      id: "nope",
-      updates: { name: "x" },
-    });
-    expect(next.tables).toEqual(state.tables);
+    const op = { type: "updateTable", id: "nope", updates: { name: "x" } } as const;
+    expect(() => applyOp(state, op)).toThrow(DiagramCoreError);
+    // Message parity with deleteTable — quoted id, same entity, same address.
+    expect(() => applyOp(state, op)).toThrow('Table with id "nope" not found');
+    try {
+      applyOp(state, op);
+      expect.unreachable();
+    } catch (error) {
+      expect(error).toBeInstanceOf(DiagramCoreError);
+      expect((error as DiagramCoreError).code).toBe("NOT_FOUND");
+      expect((error as DiagramCoreError).details).toEqual({ id: "nope" });
+    }
+  });
+
+  it("is EXACTLY hasEntityWithId's accept condition", () => {
+    // The contract DiagramContextProvider.updateTable leans on: it skips the
+    // reducer when the predicate is false, so an id the predicate accepts must
+    // never throw and one it rejects must never be silently applied.
+    const state = stateWith({ tables: [table("t1")] });
+    for (const id of ["t1", "nope", ""]) {
+      const op = { type: "updateTable", id, updates: { name: "renamed" } } as const;
+      if (hasEntityWithId(state.tables, id)) {
+        expect(applyOp(state, op).state.tables).not.toEqual(state.tables);
+      } else {
+        expect(() => applyOp(state, op)).toThrow(DiagramCoreError);
+      }
+    }
   });
 
   it("does not mutate the input state", () => {
@@ -199,5 +224,33 @@ describe("selectTable", () => {
 
   it("throws with the GUI's message", () => {
     expect(() => selectTable(state, { tableName: "ghost" })).toThrow("Table not found: ghost");
+  });
+});
+
+// Lives here because tables.test.ts is where the ../src/state.ts helpers are
+// covered (see selectTable above), and because `hasEntityWithId` belongs to no
+// single entity: it is the accept condition of updateTable, updateRelationship,
+// updateEnum and updateType alike, and each of those files pins ITS reducer
+// against it. Plain `{ id }` literals here, not entity fixtures, because that
+// bare shape IS the signature.
+describe("hasEntityWithId", () => {
+  const collection = [{ id: "a" }, { id: "b" }];
+
+  it("answers for a present and an absent id", () => {
+    expect(hasEntityWithId(collection, "a")).toBe(true);
+    expect(hasEntityWithId(collection, "b")).toBe(true);
+    // A predicate, unlike `selectTable`: an absent id is `false`, not a throw.
+    expect(hasEntityWithId(collection, "ghost")).toBe(false);
+  });
+
+  it("is false for every id on an empty collection", () => {
+    expect(hasEntityWithId([], "a")).toBe(false);
+  });
+
+  it("matches ids EXACTLY — no numeric coercion of an index-looking id", () => {
+    // The GUI's index shim (TypesContextProvider) is handled before core is
+    // reached; "0" is just an id string here, and an unknown one.
+    expect(hasEntityWithId([{ id: "0" }], "0")).toBe(true);
+    expect(hasEntityWithId(collection, "0")).toBe(false);
   });
 });

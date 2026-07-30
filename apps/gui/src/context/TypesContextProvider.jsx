@@ -3,7 +3,12 @@ import { Action, ObjectType } from "../data/constants";
 import { useUndoRedo } from "../hooks";
 import { Toast } from "@douyinfe/semi-ui";
 import { useTranslation } from "react-i18next";
-import { applyAddType, applyDeleteType, applyUpdateType } from "@drawdb-mcp/diagram-core";
+import {
+  applyAddType,
+  applyDeleteType,
+  applyUpdateType,
+  hasEntityWithId,
+} from "@drawdb-mcp/diagram-core";
 import { coreDeps, replayingIds } from "../utils/diagramCore";
 import { submitOp } from "../sync/opQueue";
 import { submitDerivedCollection } from "../sync/ops";
@@ -117,8 +122,9 @@ export default function TypesContextProvider({ children }) {
       setTypes((prev) =>
         // Tolerant here: a concurrent delete may already have removed it
         // between validation and commit, which was the old filter's silent
-        // no-op rather than a render-killing throw.
-        prev.some((e) => e.id === id) ? applyDeleteType({ types: prev }, op).types : prev,
+        // no-op rather than a render-killing throw. Same `hasEntityWithId`
+        // core's `applyDeleteType` gates on.
+        hasEntityWithId(prev, id) ? applyDeleteType({ types: prev }, op).types : prev,
       );
       submitOp(op);
     }
@@ -140,6 +146,9 @@ export default function TypesContextProvider({ children }) {
         );
         return;
       }
+      // STRING-ID BRANCH — the only one that reaches core, which is why core's
+      // NOT_FOUND guard cannot break the index shim above.
+      //
       // `applyUpdateType` mints nanoids for incoming type fields that lack one,
       // and this call has to live inside the updater (React may re-run it). A
       // pinned, replaying generator keeps the updater pure across React's
@@ -147,6 +156,14 @@ export default function TypesContextProvider({ children }) {
       const generateId = replayingIds();
       const op = { type: "updateType", id, updates: values };
       setTypes((prev) => {
+        // Tolerant, same shape as DiagramContextProvider's `updateTable`: core
+        // REJECTS an unknown id (so `update_type` cannot report success for a
+        // typo) and a throw inside a state updater kills the render. In-updater
+        // rather than pre-validated because `useTypeHandlers.js` checks nothing
+        // — an `add_type` push and the `update_type` push for that same type can
+        // land in one React batch, where `prev` has it and a render snapshot
+        // does not. `hasEntityWithId` is core's own accept condition.
+        if (!hasEntityWithId(prev, id)) return prev;
         generateId.rewind();
         return applyUpdateType({ types: prev }, op, { ...coreDeps, generateId }).types;
       });
@@ -156,6 +173,13 @@ export default function TypesContextProvider({ children }) {
         // generator just replayed. So ship the resulting ARRAY (which already
         // carries them) rather than the op.
         submitDerivedCollection("types", (prev) => {
+          // Guarded for a DIFFERENT failure than the updater above: `derive` runs
+          // SYNCHRONOUSLY inside `deriveCommittedCollection`, so a throw here
+          // escapes `updateType` to whoever called it — a side-panel blur, or
+          // ControlPanel's undo/redo mid-replay, aborting the rest of the replay.
+          // Returning the chain's array unchanged is the right no-op for a SET:
+          // it still states "the collection is exactly this", which is true.
+          if (!hasEntityWithId(prev, id)) return prev;
           generateId.rewind();
           return applyUpdateType({ types: prev }, op, { ...coreDeps, generateId }).types;
         });

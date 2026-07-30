@@ -10,6 +10,7 @@ import { DiagramCoreError } from "../errors.js";
 import type { OpOf } from "../ops.js";
 import type { DrawDBEnum } from "../schemas.js";
 import type { DatabaseSlice, EnumsSlice } from "../slices.js";
+import { hasEntityWithId } from "../state.js";
 import { assertUniqueId } from "./duplicate-id.js";
 
 /**
@@ -78,8 +79,23 @@ export function applyAddEnum<S extends EnumsSlice & Partial<DatabaseSlice>>(
  * them. Cleanup must always be possible, so only creation is refused.
  */
 export function applyUpdateEnum<S extends EnumsSlice>(state: S, op: OpOf<"updateEnum">): S {
-  // useEnumHandlers.js deliberately does NOT pre-validate (functional updates
-  // work even immediately after creation) — unknown id is a silent no-op.
+  // DELIBERATELY STRICTER THAN THE GUI CONTEXT THIS WAS PORTED FROM — see
+  // `applyUpdateField` (./fields.ts) for the full argument. The plain map this
+  // replaces made an unknown id a silent no-op, so `update_enum` reported
+  // success for a typo'd id.
+  //
+  // THAT DOES NOT REINSTATE THE PRE-VALIDATION `useEnumHandlers.js` avoids: the
+  // push handler still validates nothing, and `EnumsContextProvider.updateEnum`
+  // asks `hasEntityWithId` INSIDE its `setEnums` updater rather than against the
+  // render snapshot — which is what keeps "update immediately after creation"
+  // working when both pushes land in one React batch.
+  //
+  // Message and `details` parity with `applyDeleteEnum` below. STRING ids only:
+  // never parseInt an enum id (see the module header).
+  if (!hasEntityWithId(state.enums, op.id)) {
+    throw new DiagramCoreError("NOT_FOUND", `Enum with id "${op.id}" not found`, { id: op.id });
+  }
+
   return {
     ...state,
     enums: state.enums.map((e) => (e.id === op.id ? { ...e, ...op.updates } : e)),
@@ -87,7 +103,8 @@ export function applyUpdateEnum<S extends EnumsSlice>(state: S, op: OpOf<"update
 }
 
 export function applyDeleteEnum<S extends EnumsSlice>(state: S, op: OpOf<"deleteEnum">): S {
-  if (!state.enums.some((e) => e.id === op.id)) {
+  // Same accept condition as `applyUpdateEnum` above, through the same predicate.
+  if (!hasEntityWithId(state.enums, op.id)) {
     throw new DiagramCoreError("NOT_FOUND", `Enum with id "${op.id}" not found`, { id: op.id });
   }
   return { ...state, enums: state.enums.filter((e) => e.id !== op.id) };

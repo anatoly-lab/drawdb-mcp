@@ -128,6 +128,55 @@ export function selectTable(
 }
 
 /**
+ * Is `id` present in `collection`? — the accept condition shared by every
+ * reducer that addresses a flat collection by string id: `applyUpdateTable` /
+ * `applyDeleteTable` (./apply/tables.ts) and the same pair for relationships,
+ * enums and types. Each calls this on its happy path, so the predicate and
+ * their `NOT_FOUND` guards cannot drift apart — and, within a collection,
+ * `update*` and `delete*` provably accept the very same ids (the delete
+ * cascades are extra work, not extra preconditions). (`hasField` below is the
+ * two-level sibling, for a table/field PAIR; `applyUpdateArea`/
+ * `applyUpdateNote` need neither — their ids are array indices and
+ * `findArea`/`findNote` own that lookup.)
+ *
+ * WHY IT IS PUBLIC — the `update*` four, first of all. They REJECT an id they
+ * cannot find, because an MCP tool answering "Table <typo> updated
+ * successfully" while changing nothing is the most expensive failure mode on
+ * that path. But the
+ * GUI's context providers run those very same reducers INSIDE a
+ * `setTables`/`setRelationships`/`setEnums`/`setTypes` updater, where a throw
+ * kills the render instead of reaching a caller and the editor has no
+ * ErrorBoundary — so each of them asks this first and hands the previous
+ * collection back untouched when the answer is no. Sharing ONE predicate is
+ * what keeps those skips from drifting away from what the reducers accept, in
+ * a language that would not catch it.
+ *
+ * The `delete*` four have GUI callers on the same arrangement
+ * (DiagramContextProvider's `deleteTable`/`deleteRelationship`,
+ * EnumsContextProvider's `deleteEnum`, TypesContextProvider's `deleteType`),
+ * and they ask this too — but for a narrower reason: each PRE-validates by
+ * running the reducer against its render snapshot, so a genuinely unknown id
+ * still throws NOT_FOUND out to the caller, and the in-updater ask only
+ * absorbs a concurrent delete landing between that check and the commit.
+ *
+ * COLLECTION-FIRST, unlike the state-slice-first `selectTable`/`hasField`
+ * above: the four collections differ only in which key holds them, so taking
+ * the array is what lets one function serve all four instead of four
+ * one-line near-duplicates — and it is the shape both callers already hold
+ * (`state.tables` in the reducer, `prev` inside the updater). The internal
+ * `assertUniqueId` in ./apply/duplicate-id.ts asks this same question of the
+ * same collection type for the OPPOSITE verdict, and is implemented on it —
+ * note it takes the collection LAST (`kind, id, taken`), so the two are
+ * mirrors in intent, not in signature.
+ *
+ * A boolean rather than the entity, like `hasField`: no caller wants it — each
+ * either runs the reducer or returns the previous collection untouched.
+ */
+export function hasEntityWithId(collection: readonly { id: string }[], id: string): boolean {
+  return collection.some((entity) => entity.id === id);
+}
+
+/**
  * Is `fieldId` addressable on `tableId`? — i.e. exactly the condition
  * `applyUpdateField` accepts. That function calls this on its happy path
  * (apply/fields.ts), so the predicate and the reducer's NOT_FOUND guards
@@ -142,8 +191,16 @@ export function selectTable(
  * drifting apart in a language that would not catch it.
  *
  * DELIBERATELY NOT ROUTED THROUGH HERE: the equivalent lookup inlined in
- * DiagramContextProvider.deleteField. That one guards `applyDeleteField`'s
- * accept condition, which is free to diverge from this one.
+ * DiagramContextProvider.deleteField. Not a general licence for delete to
+ * diverge — the four flat `delete*` reducers share `hasEntityWithId` with their
+ * `update*` siblings precisely because nothing separates them, and so do those
+ * reducers' own in-updater GUI guards. `deleteField` is the one exception:
+ * `applyDeleteField` resolves the table and the field as VALUES so it can
+ * collapse both misses into one terse "Field not found" (message parity with
+ * useFieldHandlers.js), so it has no predicate to share, and its
+ * in-updater lookup is a concurrency tolerance layered on the strict
+ * pre-validation the same function already did — not a restatement of what the
+ * reducer accepts.
  *
  * A boolean rather than the field itself: neither call site wants the entity —
  * they hand `prev` back untouched when the answer is no — and returning one

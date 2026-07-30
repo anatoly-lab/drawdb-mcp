@@ -3,7 +3,12 @@ import { Action, ObjectType } from "../data/constants";
 import { Toast } from "@douyinfe/semi-ui";
 import { useTranslation } from "react-i18next";
 import { useUndoRedo } from "../hooks";
-import { applyAddEnum, applyDeleteEnum, applyUpdateEnum } from "@drawdb-mcp/diagram-core";
+import {
+  applyAddEnum,
+  applyDeleteEnum,
+  applyUpdateEnum,
+  hasEntityWithId,
+} from "@drawdb-mcp/diagram-core";
 import { coreDeps } from "../utils/diagramCore";
 import { submitOp } from "../sync/opQueue";
 import { submitDerivedCollection } from "../sync/ops";
@@ -103,15 +108,29 @@ export default function EnumsContextProvider({ children }) {
     setEnums((prev) =>
       // Tolerant here: a concurrent delete may already have removed it
       // between validation and commit, which was the old filter's silent
-      // no-op rather than a render-killing throw.
-      prev.some((e) => e.id === id) ? applyDeleteEnum({ enums: prev }, op).enums : prev,
+      // no-op rather than a render-killing throw. Same `hasEntityWithId`
+      // core's `applyDeleteEnum` gates on.
+      hasEntityWithId(prev, id) ? applyDeleteEnum({ enums: prev }, op).enums : prev,
     );
     submitOp(op);
   };
 
   const updateEnum = useCallback((id, values) => {
-    setEnums(
-      (prev) => applyUpdateEnum({ enums: prev }, { type: "updateEnum", id, updates: values }).enums,
+    setEnums((prev) =>
+      // Tolerant, same shape as DiagramContextProvider's `updateTable`: core
+      // REJECTS an unknown id (NOT_FOUND, so `update_enum` cannot report success
+      // for a typo) and a throw inside a state updater kills the render instead
+      // of reaching a caller. `hasEntityWithId` is core's own accept condition,
+      // shared with `applyUpdateEnum`, so the skip cannot drift from it.
+      //
+      // IN-UPDATER, NOT pre-validated: `useEnumHandlers.js` deliberately checks
+      // nothing before calling this, because an `add_enum` push and the
+      // `update_enum` push for that same enum can land in ONE React batch —
+      // functional updaters compose there, a render snapshot does not. That is
+      // the whole reason this guard reads `prev` and not `enums`.
+      hasEntityWithId(prev, id)
+        ? applyUpdateEnum({ enums: prev }, { type: "updateEnum", id, updates: values }).enums
+        : prev,
     );
     submitOp({ type: "updateEnum", id, updates: values });
   }, []);

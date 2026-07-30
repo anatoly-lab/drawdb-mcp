@@ -6,10 +6,31 @@ interface ToolResult {
   success?: boolean;
   message?: string;
   enumId?: string;
+  json?: string;
   summary?: { enumCount?: number; database?: string };
   sql?: string;
   data?: { sql?: string };
   [k: string]: unknown;
+}
+
+interface ExportedEnum {
+  id: string;
+  name: string;
+  values: string[];
+}
+
+/**
+ * The enums the backend actually holds.
+ *
+ * `get_diagram` reports only an `enumCount`, so it cannot tell "refused the
+ * edit" from "applied it to the wrong enum". `export_diagram` serialises the
+ * whole authoritative state, which can.
+ */
+function readEnums(): ExportedEnum[] {
+  const exported = callTool("export_diagram", { formatted: false }) as ToolResult;
+  expect(exported.success).toBe(true);
+  const diagram = JSON.parse(String(exported.json)) as { enums?: ExportedEnum[] };
+  return diagram.enums ?? [];
 }
 
 describe("Enums", () => {
@@ -155,6 +176,73 @@ describe("Enums", () => {
       const diagram = callTool("get_diagram", {}) as ToolResult;
       expect(diagram.summary?.database).toBe("mysql");
       expect(diagram.summary?.enumCount).toBe(0);
+    });
+  });
+
+  // `update_enum` used to be a write that could not fail: the core reducer
+  // treated an unknown id as a silent no-op (GUI parity), so the tool answered
+  // `Enum <id> updated successfully` having changed nothing. Enum ids are nanoid
+  // STRINGS — a numeric-looking id is an unknown id, never an array index.
+  //
+  // See specs/tables.e2e-spec.ts for why `{ success: false, message }` and not a
+  // throw is what a refusal looks like from here.
+  describe("unknown-id rejection", () => {
+    beforeEach(() => {
+      resetDiagram();
+      callTool("set_database", { database: "postgresql" });
+    });
+
+    it("refuses update_enum for a bogus enumId", () => {
+      const add = callTool("add_enum", { name: "priority", values: ["low"] }) as ToolResult;
+      expect(add.success).toBe(true);
+
+      const upd = callTool("update_enum", {
+        enumId: "nosuchenum",
+        values: ["low", "high"],
+      }) as ToolResult;
+      expect(upd.success).toBe(false);
+      expect(String(upd.message)).toMatch(/not found/i);
+
+      // No partial write — the real enum kept its name AND its values.
+      expect(readEnums()).toEqual([{ id: String(add.enumId), name: "priority", values: ["low"] }]);
+    });
+
+    it("refuses a numeric-looking enumId: enum ids are strings, not indices", () => {
+      // "0" would address the first enum under the areas/notes index model. It
+      // must not here — the tool that answers success for "0" is the tool that
+      // silently edits the wrong enum next time the order changes.
+      const add = callTool("add_enum", { name: "priority", values: ["low"] }) as ToolResult;
+      expect(add.success).toBe(true);
+
+      const upd = callTool("update_enum", { enumId: "0", name: "byIndex" }) as ToolResult;
+      expect(upd.success).toBe(false);
+      expect(String(upd.message)).toMatch(/not found/i);
+      expect(readEnums().map((e) => e.name)).toEqual(["priority"]);
+    });
+
+    it("accepts the same update once the id is the real one", () => {
+      // The refusal is about the ADDRESS, not the payload.
+      const add = callTool("add_enum", { name: "priority", values: ["low"] }) as ToolResult;
+      const enumId = String(add.enumId);
+      expect(
+        (callTool("update_enum", { enumId: "nosuchenum", values: ["low", "high"] }) as ToolResult)
+          .success,
+      ).toBe(false);
+
+      const upd = callTool("update_enum", { enumId, values: ["low", "high"] }) as ToolResult;
+      expect(upd.success).toBe(true);
+      expect(readEnums()[0]?.values).toEqual(["low", "high"]);
+    });
+
+    it("refuses update_enum for an enum that was deleted", () => {
+      const add = callTool("add_enum", { name: "role", values: ["admin"] }) as ToolResult;
+      const enumId = String(add.enumId);
+      expect((callTool("delete_enum", { enumId }) as ToolResult).success).toBe(true);
+
+      const upd = callTool("update_enum", { enumId, name: "renamed" }) as ToolResult;
+      expect(upd.success).toBe(false);
+      expect(String(upd.message)).toMatch(/not found/i);
+      expect(readEnums()).toEqual([]);
     });
   });
 

@@ -4,6 +4,7 @@
 // implementation detail shared by the `add*` reducers, not public API.
 
 import { DiagramCoreError } from "../errors.js";
+import { hasEntityWithId } from "../state.js";
 
 /**
  * Reject an append whose id is already taken in the target collection.
@@ -29,12 +30,17 @@ import { DiagramCoreError } from "../errors.js";
  * `id === length` guard in areas.ts / notes.ts already makes a duplicate
  * unrepresentable.
  *
+ * The presence test itself is `hasEntityWithId` (../state.ts) — the same
+ * predicate the `update*`/`delete*` reducers accept ids on, asked for the
+ * opposite verdict. One spelling of "is this id in this collection", so an
+ * `add*` cannot come to disagree with them about what "already there" means.
+ *
  * @param kind Capitalised entity name for the message ("Table", "Field", ...).
  * @param id   The incoming entity's id.
  * @param taken The collection the entity is about to join.
  */
 export function assertUniqueId(kind: string, id: string, taken: readonly { id: string }[]): void {
-  if (taken.some((entity) => entity.id === id)) {
+  if (hasEntityWithId(taken, id)) {
     throw new DiagramCoreError("VALIDATION", `${kind} with id "${id}" already exists`, { id });
   }
 }

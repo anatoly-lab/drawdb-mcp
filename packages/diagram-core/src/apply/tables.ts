@@ -8,6 +8,7 @@ import { DiagramCoreError } from "../errors.js";
 import type { OpOf } from "../ops.js";
 import type { DrawDBTable } from "../schemas.js";
 import type { DatabaseSlice, RelationshipsSlice, TablesSlice } from "../slices.js";
+import { hasEntityWithId } from "../state.js";
 import { assertUniqueId } from "./duplicate-id.js";
 
 export function applyAddTable<S extends DatabaseSlice & TablesSlice>(
@@ -69,8 +70,22 @@ export function applyAddTable<S extends DatabaseSlice & TablesSlice>(
 }
 
 export function applyUpdateTable<S extends TablesSlice>(state: S, op: OpOf<"updateTable">): S {
-  // DiagramContextProvider.updateTable is a plain map — an unknown id is a
-  // silent no-op today, and the GUI handler does NOT pre-validate. Kept.
+  // DELIBERATELY STRICTER THAN THE GUI CONTEXT THIS WAS PORTED FROM, for the
+  // reason spelled out at length on `applyUpdateField` (./fields.ts): the plain
+  // map it replaces made an unknown id a silent no-op, and `update_table` then
+  // answered "Table <typo> updated successfully" having changed nothing.
+  // `DiagramContextProvider.updateTable` keeps that tolerance at the CALL SITE
+  // instead, asking `hasEntityWithId` before it enters the `setTables` updater.
+  //
+  // Message and `details` parity with `applyDeleteTable` below — same entity,
+  // same address, so the same NOT_FOUND wording. (NOT with `applyUpdateField`'s
+  // unquoted `Table <id> not found`, which keeps parity with `applyAddField`
+  // instead. Each op matches its own file's siblings; the two conventions are
+  // both load-bearing in tests and neither is worth churning the other for.)
+  if (!hasEntityWithId(state.tables, op.id)) {
+    throw new DiagramCoreError("NOT_FOUND", `Table with id "${op.id}" not found`, { id: op.id });
+  }
+
   return {
     ...state,
     tables: state.tables.map((t) => (t.id === op.id ? { ...t, ...op.updates } : t)),
@@ -89,7 +104,10 @@ export function applyDeleteTable<S extends TablesSlice & RelationshipsSlice>(
   //   - addToHistory: false -> SILENT no-op (both filters match nothing).
   // Neither is intentional behaviour, and the core keeps no history to make
   // the distinction meaningful, so an unaddressable delete is an error here.
-  if (!state.tables.some((t) => t.id === op.id)) {
+  //
+  // Same predicate as `applyUpdateTable` above: the cascade below is extra WORK,
+  // not an extra precondition, so the two accept exactly the same ids.
+  if (!hasEntityWithId(state.tables, op.id)) {
     throw new DiagramCoreError("NOT_FOUND", `Table with id "${op.id}" not found`, { id: op.id });
   }
 
