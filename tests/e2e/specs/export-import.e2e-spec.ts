@@ -15,27 +15,27 @@ interface ToolResult {
   [k: string]: unknown;
 }
 
-function buildCanonicalSchema(): void {
-  const setDb = callTool("set_database", { database: "postgresql" }) as ToolResult;
+async function buildCanonicalSchema(): Promise<void> {
+  const setDb = (await callTool("set_database", { database: "postgresql" })) as ToolResult;
   expect(setDb.success).toBe(true);
 
-  const users = callTool("add_table", {
+  const users = (await callTool("add_table", {
     name: "users",
     fields: [
       { name: "id", type: "SERIAL", primary: true, notNull: true },
       { name: "email", type: "VARCHAR", unique: true, notNull: true },
     ],
-  }) as ToolResult;
+  })) as ToolResult;
   expect(users.success).toBe(true);
 
-  const posts = callTool("add_table", {
+  const posts = (await callTool("add_table", {
     name: "posts",
     fields: [
       { name: "id", type: "SERIAL", primary: true, notNull: true },
       { name: "user_id", type: "INTEGER", notNull: true },
       { name: "title", type: "VARCHAR", notNull: true },
     ],
-  }) as ToolResult;
+  })) as ToolResult;
   expect(posts.success).toBe(true);
 
   const usersIdField = (users.fieldIds ?? []).find((f) => f.name === "id");
@@ -43,32 +43,32 @@ function buildCanonicalSchema(): void {
   expect(usersIdField).toBeDefined();
   expect(postsUserIdField).toBeDefined();
 
-  const rel = callTool("add_relationship", {
+  const rel = (await callTool("add_relationship", {
     name: "fk_posts_user",
     startTableId: posts.tableId as string,
     startFieldId: postsUserIdField!.id,
     endTableId: users.tableId as string,
     endFieldId: usersIdField!.id,
     cardinality: "many_to_one",
-  }) as ToolResult;
+  })) as ToolResult;
   expect(rel.success).toBe(true);
 }
 
 describe("Export/Import (SQL & DBML)", () => {
-  it("smoke: tools/list includes export/import tools", () => {
-    const tools = listTools();
+  it("smoke: tools/list includes export/import tools", async () => {
+    const tools = await listTools();
     const names = tools.map((t) => t.name);
     expect(names).toEqual(expect.arrayContaining(["export_sql", "export_dbml", "import_dbml"]));
   });
 
   describe("behavioral", () => {
-    beforeEach(() => {
-      resetDiagram();
+    beforeEach(async () => {
+      await resetDiagram();
     });
 
-    it("exports SQL after building a schema", () => {
-      buildCanonicalSchema();
-      const exported = callTool("export_sql", {}) as ToolResult;
+    it("exports SQL after building a schema", async () => {
+      await buildCanonicalSchema();
+      const exported = (await callTool("export_sql", {})) as ToolResult;
       expect(exported.success).toBe(true);
       const sql = (exported.sql ?? exported.data?.sql) as string;
       expect(typeof sql).toBe("string");
@@ -76,9 +76,9 @@ describe("Export/Import (SQL & DBML)", () => {
       expect(sql.toUpperCase()).toContain("CREATE TABLE");
     });
 
-    it("exports DBML after building a schema", () => {
-      buildCanonicalSchema();
-      const exported = callTool("export_dbml", {}) as ToolResult;
+    it("exports DBML after building a schema", async () => {
+      await buildCanonicalSchema();
+      const exported = (await callTool("export_dbml", {})) as ToolResult;
       expect(exported.success).toBe(true);
       const dbml = (exported.dbml ?? exported.data?.dbml) as string;
       expect(typeof dbml).toBe("string");
@@ -86,7 +86,7 @@ describe("Export/Import (SQL & DBML)", () => {
       expect(dbml.toLowerCase()).toContain("table");
     });
 
-    it("imports DBML and creates expected tables", () => {
+    it("imports DBML and creates expected tables", async () => {
       const dbml = `
 Table users {
   id integer [pk]
@@ -99,10 +99,10 @@ Table posts {
   title varchar [not null]
 }
       `.trim();
-      const imp = callTool("import_dbml", { dbml, clearCurrent: true }) as ToolResult;
+      const imp = (await callTool("import_dbml", { dbml, clearCurrent: true })) as ToolResult;
       expect(imp.success).toBe(true);
 
-      const diagram = callTool("get_diagram", {}) as ToolResult;
+      const diagram = (await callTool("get_diagram", {})) as ToolResult;
       expect(diagram.summary?.tableCount ?? 0).toBeGreaterThanOrEqual(2);
     });
   });
@@ -154,28 +154,28 @@ Table posts {
       },
     ];
 
-    beforeEach(() => {
-      resetDiagram();
+    beforeEach(async () => {
+      await resetDiagram();
     });
 
     // Belt-and-braces only: `resetDiagram` already drops the database back to
     // `generic`, and both describes that follow set `postgresql` themselves. It
     // is here so the state is never left on whatever dialect happened to run
     // last, not because anything depends on it.
-    afterAll(() => {
-      resetDiagram();
-      callTool("set_database", { database: "postgresql" });
+    afterAll(async () => {
+      await resetDiagram();
+      await callTool("set_database", { database: "postgresql" });
     });
 
     for (const { database, quote, contains, absent } of DIALECTS) {
-      it(`exports the canonical schema and its foreign key (${database})`, () => {
+      it(`exports the canonical schema and its foreign key (${database})`, async () => {
         // Builds users/posts + fk_posts_user under postgresql, then retargets:
         // `set_database` only changes the dialect, it does not touch the tables.
-        buildCanonicalSchema();
-        const setDb = callTool("set_database", { database }) as ToolResult;
+        await buildCanonicalSchema();
+        const setDb = (await callTool("set_database", { database })) as ToolResult;
         expect(setDb.success).toBe(true);
 
-        const exported = callTool("export_sql", {}) as ToolResult;
+        const exported = (await callTool("export_sql", {})) as ToolResult;
         expect(exported.success).toBe(true);
         expect(exported.database).toBe(database);
 
@@ -232,12 +232,12 @@ Table posts {
    * differ (a symmetric pair survives a swap unnoticed).
    */
   describe("DBML round-trip stability", () => {
-    beforeEach(() => {
-      resetDiagram();
+    beforeEach(async () => {
+      await resetDiagram();
     });
 
-    afterAll(() => {
-      resetDiagram();
+    afterAll(async () => {
+      await resetDiagram();
     });
 
     interface Field {
@@ -263,16 +263,20 @@ Table posts {
      * boolean-default casing, several column checks collapsing into one AND-ed
      * expression, and a size the dialect does not render being dropped).
      */
-    function buildRoundTripSchema(): void {
-      expect((callTool("set_database", { database: "postgresql" }) as ToolResult).success).toBe(
-        true,
-      );
+    async function buildRoundTripSchema(): Promise<void> {
       expect(
-        (callTool("add_enum", { name: "user_role", values: ["admin", "user"] }) as ToolResult)
-          .success,
+        ((await callTool("set_database", { database: "postgresql" })) as ToolResult).success,
+      ).toBe(true);
+      expect(
+        (
+          (await callTool("add_enum", {
+            name: "user_role",
+            values: ["admin", "user"],
+          })) as ToolResult
+        ).success,
       ).toBe(true);
 
-      const users = callTool("add_table", {
+      const users = (await callTool("add_table", {
         name: "users",
         comment: "app users",
         fields: [
@@ -299,16 +303,16 @@ Table posts {
           // packages/diagram-core/test/codecs.test.ts.
           { name: "active", type: "BOOLEAN", default: "true" },
         ],
-      }) as ToolResult;
+      })) as ToolResult;
       expect(users.success).toBe(true);
 
-      const posts = callTool("add_table", {
+      const posts = (await callTool("add_table", {
         name: "posts",
         fields: [
           { name: "id", type: "INTEGER", primary: true, notNull: true, increment: true },
           { name: "author_id", type: "INTEGER" },
         ],
-      }) as ToolResult;
+      })) as ToolResult;
       expect(posts.success).toBe(true);
 
       const usersId = (users.fieldIds ?? []).find((f) => f.name === "id");
@@ -316,7 +320,7 @@ Table posts {
       expect(usersId).toBeDefined();
       expect(postsAuthorId).toBeDefined();
 
-      const rel = callTool("add_relationship", {
+      const rel = (await callTool("add_relationship", {
         name: "fk_posts_author_id_users",
         startTableId: posts.tableId as string,
         startFieldId: postsAuthorId!.id,
@@ -326,19 +330,19 @@ Table posts {
         // Asymmetric ON PURPOSE.
         updateConstraint: "Restrict",
         deleteConstraint: "Set null",
-      }) as ToolResult;
+      })) as ToolResult;
       expect(rel.success).toBe(true);
     }
 
-    function exportedDBML(): string {
-      const exported = callTool("export_dbml", {}) as ToolResult;
+    async function exportedDBML(): Promise<string> {
+      const exported = (await callTool("export_dbml", {})) as ToolResult;
       expect(exported.success).toBe(true);
       return (exported.dbml ?? exported.data?.dbml) as string;
     }
 
     /** The `users` table's fields, off the exported JSON (the authoritative state). */
-    function usersFields(): Field[] {
-      const exported = callTool("export_diagram", { formatted: false }) as ToolResult;
+    async function usersFields(): Promise<Field[]> {
+      const exported = (await callTool("export_diagram", { formatted: false })) as ToolResult;
       expect(exported.success).toBe(true);
       const state = JSON.parse(exported.json as string) as {
         tables: { name: string; fields: Field[] }[];
@@ -348,44 +352,46 @@ Table posts {
       return users!.fields;
     }
 
-    it("re-exports byte-identical DBML after importing its own export", () => {
-      buildRoundTripSchema();
-      const first = exportedDBML();
+    it("re-exports byte-identical DBML after importing its own export", async () => {
+      await buildRoundTripSchema();
+      const first = await exportedDBML();
 
       expect(
-        (callTool("import_dbml", { dbml: first, clearCurrent: true }) as ToolResult).success,
+        ((await callTool("import_dbml", { dbml: first, clearCurrent: true })) as ToolResult)
+          .success,
       ).toBe(true);
-      const second = exportedDBML();
+      const second = await exportedDBML();
       expect(second).toBe(first);
 
       // Once more: the constraint swap was an involution, so it only shows on
       // an ODD number of trips.
       expect(
-        (callTool("import_dbml", { dbml: second, clearCurrent: true }) as ToolResult).success,
+        ((await callTool("import_dbml", { dbml: second, clearCurrent: true })) as ToolResult)
+          .success,
       ).toBe(true);
-      expect(exportedDBML()).toBe(first);
+      expect(await exportedDBML()).toBe(first);
     });
 
-    it("keeps the referential actions the SQL export emits", () => {
-      buildRoundTripSchema();
-      const before = callTool("export_sql", {}) as ToolResult;
+    it("keeps the referential actions the SQL export emits", async () => {
+      await buildRoundTripSchema();
+      const before = (await callTool("export_sql", {})) as ToolResult;
       const beforeSql = (before.sql ?? before.data?.sql) as string;
       expect(beforeSql).toContain("ON UPDATE RESTRICT ON DELETE SET NULL");
 
-      callTool("import_dbml", { dbml: exportedDBML(), clearCurrent: true });
+      await callTool("import_dbml", { dbml: await exportedDBML(), clearCurrent: true });
 
-      const after = callTool("export_sql", {}) as ToolResult;
+      const after = (await callTool("export_sql", {})) as ToolResult;
       const afterSql = (after.sql ?? after.data?.sql) as string;
       // The defect's signature: the pair comes back inverted.
       expect(afterSql).toContain("ON UPDATE RESTRICT ON DELETE SET NULL");
       expect(afterSql).not.toContain("ON UPDATE SET NULL ON DELETE RESTRICT");
     });
 
-    it("keeps types, sizes, flags, defaults, checks and comments", () => {
-      buildRoundTripSchema();
-      const before = usersFields();
+    it("keeps types, sizes, flags, defaults, checks and comments", async () => {
+      await buildRoundTripSchema();
+      const before = await usersFields();
 
-      callTool("import_dbml", { dbml: exportedDBML(), clearCurrent: true });
+      await callTool("import_dbml", { dbml: await exportedDBML(), clearCurrent: true });
 
       const shape = (fields: Field[]): unknown[] =>
         fields.map((f) => [
@@ -398,10 +404,10 @@ Table posts {
           f.check ?? "",
           f.comment ?? "",
         ]);
-      expect(shape(usersFields())).toEqual(shape(before));
+      expect(shape(await usersFields())).toEqual(shape(before));
 
       // Spelled out, so a failure names the defect rather than showing a diff.
-      const after = usersFields();
+      const after = await usersFields();
       expect(after.find((f) => f.name === "email")).toMatchObject({
         type: "VARCHAR",
         size: 255,
@@ -423,26 +429,26 @@ Table posts {
       expect(after.find((f) => f.name === "active")).toMatchObject({ default: "true" });
     });
 
-    it("keeps the table comment", () => {
-      buildRoundTripSchema();
+    it("keeps the table comment", async () => {
+      await buildRoundTripSchema();
 
-      callTool("import_dbml", { dbml: exportedDBML(), clearCurrent: true });
+      await callTool("import_dbml", { dbml: await exportedDBML(), clearCurrent: true });
 
-      const exported = callTool("export_diagram", { formatted: false }) as ToolResult;
+      const exported = (await callTool("export_diagram", { formatted: false })) as ToolResult;
       const state = JSON.parse(exported.json as string) as {
         tables: { name: string; comment: string }[];
       };
       expect(state.tables.find((t) => t.name === "users")?.comment).toBe("app users");
     });
 
-    it("REPORTS the refs it could not import instead of losing them silently", () => {
+    it("REPORTS the refs it could not import instead of losing them silently", async () => {
       // `fromDBML` skips a `<>` (many-to-many) ref — drawdb has no cardinality
       // for one — and a COMPOSITE foreign key, which `relationshipSchema` cannot
       // express (one column to one column). Both happen before the op payload
       // exists, so nothing downstream can notice: this assertion is the only
       // thing standing between the caller and an import that quietly dropped
       // half its foreign keys.
-      const result = callTool("import_dbml", {
+      const result = (await callTool("import_dbml", {
         dbml: `Table users {
   id integer [pk]
   handle varchar(40) [unique]
@@ -469,7 +475,7 @@ Ref: posts.ta <> users.handle
 Ref: posts.(ta, tb) > tags.(a, b)
 `,
         clearCurrent: true,
-      }) as ToolResult;
+      })) as ToolResult;
 
       expect(result.success).toBe(true);
       // The importable ref landed; the two unrepresentable ones did not.
@@ -479,26 +485,26 @@ Ref: posts.(ta, tb) > tags.(a, b)
       expect(warnings.join("\n")).toContain("many-to-many");
       expect(warnings.join("\n")).toContain("composite (multi-column) foreign key");
       // Nothing stored the report itself.
-      const exported = callTool("export_diagram", { formatted: false }) as ToolResult;
+      const exported = (await callTool("export_diagram", { formatted: false })) as ToolResult;
       expect(JSON.parse(exported.json as string)).not.toHaveProperty("warnings");
     });
   });
 
   describe("golden-file", () => {
-    beforeEach(() => {
-      resetDiagram();
+    beforeEach(async () => {
+      await resetDiagram();
     });
 
-    it("exports canonical schema as expected SQL", () => {
-      buildCanonicalSchema();
-      const exported = callTool("export_sql", {}) as ToolResult;
+    it("exports canonical schema as expected SQL", async () => {
+      await buildCanonicalSchema();
+      const exported = (await callTool("export_sql", {})) as ToolResult;
       const sql = (exported.sql ?? exported.data?.sql) as string;
       assertMatchesFixture(sql, "export-import-canonical.sql");
     });
 
-    it("exports canonical schema as expected DBML", () => {
-      buildCanonicalSchema();
-      const exported = callTool("export_dbml", {}) as ToolResult;
+    it("exports canonical schema as expected DBML", async () => {
+      await buildCanonicalSchema();
+      const exported = (await callTool("export_dbml", {})) as ToolResult;
       const dbml = (exported.dbml ?? exported.data?.dbml) as string;
       assertMatchesFixture(dbml, "export-import-canonical.dbml");
     });

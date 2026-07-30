@@ -247,7 +247,10 @@ export async function interceptRemoteControlSocket(page: Page): Promise<SocketFa
 
   await page.routeWebSocket(/remote-control/, (ws) => {
     if (blocked) {
-      ws.close();
+      // Fire-and-forget, same as the `close` calls below: this handler is
+      // synchronous on purpose, and a socket the fault has already blocked has
+      // nothing worth reporting if its close races the page going away.
+      void ws.close().catch(() => {});
       return;
     }
     const server = ws.connectToServer();

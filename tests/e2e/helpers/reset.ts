@@ -15,11 +15,11 @@ const EMPTY_DIAGRAM = {
   types: [],
 };
 
-export function resetDiagram(): void {
-  const result = callTool("import_diagram", {
+export async function resetDiagram(): Promise<void> {
+  const result = (await callTool("import_diagram", {
     json: JSON.stringify(EMPTY_DIAGRAM),
     clearCurrent: true,
-  }) as ToolResult;
+  })) as ToolResult;
 
   if (result && result.success === false) {
     throw new Error(`resetDiagram failed: ${result.message ?? JSON.stringify(result)}`);

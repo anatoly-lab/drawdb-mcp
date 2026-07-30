@@ -26,64 +26,64 @@ interface ExportedEnum {
  * edit" from "applied it to the wrong enum". `export_diagram` serialises the
  * whole authoritative state, which can.
  */
-function readEnums(): ExportedEnum[] {
-  const exported = callTool("export_diagram", { formatted: false }) as ToolResult;
+async function readEnums(): Promise<ExportedEnum[]> {
+  const exported = (await callTool("export_diagram", { formatted: false })) as ToolResult;
   expect(exported.success).toBe(true);
   const diagram = JSON.parse(String(exported.json)) as { enums?: ExportedEnum[] };
   return diagram.enums ?? [];
 }
 
 describe("Enums", () => {
-  it("smoke: tools/list includes expected enum tools", () => {
-    const tools = listTools();
+  it("smoke: tools/list includes expected enum tools", async () => {
+    const tools = await listTools();
     const names = tools.map((t) => t.name);
     expect(names).toEqual(expect.arrayContaining(["add_enum", "update_enum", "delete_enum"]));
   });
 
   describe("behavioral", () => {
-    beforeEach(() => {
-      resetDiagram();
-      const setDb = callTool("set_database", { database: "postgresql" }) as ToolResult;
+    beforeEach(async () => {
+      await resetDiagram();
+      const setDb = (await callTool("set_database", { database: "postgresql" })) as ToolResult;
       expect(setDb.success).toBe(true);
     });
 
-    it("adds an enum with values", () => {
-      const add = callTool("add_enum", {
+    it("adds an enum with values", async () => {
+      const add = (await callTool("add_enum", {
         name: "user_status",
         values: ["pending", "active", "suspended"],
-      }) as ToolResult;
+      })) as ToolResult;
       expect(add.success).toBe(true);
       expect(add.enumId !== undefined).toBe(true);
 
-      const diagram = callTool("get_diagram", {}) as ToolResult;
+      const diagram = (await callTool("get_diagram", {})) as ToolResult;
       expect(diagram.summary?.enumCount).toBe(1);
     });
 
-    it("updates enum values", () => {
-      const add = callTool("add_enum", {
+    it("updates enum values", async () => {
+      const add = (await callTool("add_enum", {
         name: "priority",
         values: ["low", "high"],
-      }) as ToolResult;
+      })) as ToolResult;
       const enumId = String(add.enumId);
 
-      const upd = callTool("update_enum", {
+      const upd = (await callTool("update_enum", {
         enumId,
         values: ["low", "medium", "high"],
-      }) as ToolResult;
+      })) as ToolResult;
       expect(upd.success).toBe(true);
     });
 
-    it("deletes an enum", () => {
-      const add = callTool("add_enum", {
+    it("deletes an enum", async () => {
+      const add = (await callTool("add_enum", {
         name: "role",
         values: ["admin", "user"],
-      }) as ToolResult;
+      })) as ToolResult;
       const enumId = String(add.enumId);
 
-      const del = callTool("delete_enum", { enumId }) as ToolResult;
+      const del = (await callTool("delete_enum", { enumId })) as ToolResult;
       expect(del.success).toBe(true);
 
-      const diagram = callTool("get_diagram", {}) as ToolResult;
+      const diagram = (await callTool("get_diagram", {})) as ToolResult;
       expect(diagram.summary?.enumCount).toBe(0);
     });
   });
@@ -101,65 +101,73 @@ describe("Enums", () => {
   // helpers/mcp.ts). Assert on both — a spec that only checked `success` would
   // pass just as happily on an unrelated failure.
   describe("dialect capability gate", () => {
-    beforeEach(() => {
-      resetDiagram();
+    beforeEach(async () => {
+      await resetDiagram();
     });
 
-    it("refuses add_enum on a dialect that does not model enums", () => {
-      const setDb = callTool("set_database", { database: "mysql" }) as ToolResult;
+    it("refuses add_enum on a dialect that does not model enums", async () => {
+      const setDb = (await callTool("set_database", { database: "mysql" })) as ToolResult;
       expect(setDb.success).toBe(true);
 
-      const add = callTool("add_enum", { name: "user_role", values: ["admin"] }) as ToolResult;
+      const add = (await callTool("add_enum", {
+        name: "user_role",
+        values: ["admin"],
+      })) as ToolResult;
       expect(add.success).toBe(false);
       expect(String(add.message)).toMatch(/not supported/i);
       expect(String(add.message)).toMatch(/mysql/);
 
       // Nothing was committed, and the diagram is still readable.
-      const diagram = callTool("get_diagram", {}) as ToolResult;
+      const diagram = (await callTool("get_diagram", {})) as ToolResult;
       expect(diagram.success).toBe(true);
       expect(diagram.summary?.enumCount).toBe(0);
     });
 
-    it("accepts the same add_enum once the dialect supports it", () => {
+    it("accepts the same add_enum once the dialect supports it", async () => {
       // The refusal is about the DIALECT, not the payload — same arguments, same
       // diagram, different `database`.
-      callTool("set_database", { database: "mysql" });
+      await callTool("set_database", { database: "mysql" });
       expect(
-        (callTool("add_enum", { name: "user_role", values: ["admin"] }) as ToolResult).success,
+        ((await callTool("add_enum", { name: "user_role", values: ["admin"] })) as ToolResult)
+          .success,
       ).toBe(false);
 
-      const setDb = callTool("set_database", { database: "postgresql" }) as ToolResult;
+      const setDb = (await callTool("set_database", { database: "postgresql" })) as ToolResult;
       expect(setDb.success).toBe(true);
 
-      const add = callTool("add_enum", { name: "user_role", values: ["admin"] }) as ToolResult;
+      const add = (await callTool("add_enum", {
+        name: "user_role",
+        values: ["admin"],
+      })) as ToolResult;
       expect(add.success).toBe(true);
-      expect((callTool("get_diagram", {}) as ToolResult).summary?.enumCount).toBe(1);
+      expect(((await callTool("get_diagram", {})) as ToolResult).summary?.enumCount).toBe(1);
     });
 
-    it("refuses a dialect switch that would orphan existing enums", () => {
-      callTool("set_database", { database: "postgresql" });
+    it("refuses a dialect switch that would orphan existing enums", async () => {
+      await callTool("set_database", { database: "postgresql" });
       expect(
-        (callTool("add_enum", { name: "user_role", values: ["admin"] }) as ToolResult).success,
+        ((await callTool("add_enum", { name: "user_role", values: ["admin"] })) as ToolResult)
+          .success,
       ).toBe(true);
 
-      const setDb = callTool("set_database", { database: "mysql" }) as ToolResult;
+      const setDb = (await callTool("set_database", { database: "mysql" })) as ToolResult;
       expect(setDb.success).toBe(false);
       expect(String(setDb.message)).toMatch(/does not support enums/i);
 
       // The refusal left BOTH halves alone — this is the case where a stripping
       // implementation would have deleted the user's enums as a side effect of a
       // metadata edit.
-      const diagram = callTool("get_diagram", {}) as ToolResult;
+      const diagram = (await callTool("get_diagram", {})) as ToolResult;
       expect(diagram.summary?.database).toBe("postgresql");
       expect(diagram.summary?.enumCount).toBe(1);
     });
 
-    it("drops enums an imported diagram's dialect cannot hold", () => {
+    it("drops enums an imported diagram's dialect cannot hold", async () => {
       // An IMPORT resolves instead of refusing: a whole document is arriving,
       // usually from somewhere that never had a dialect to agree with, and
       // throwing away its tables over a collection the target cannot render
       // would make the import useless. The enums simply do not survive.
-      const imp = callTool("import_diagram", {
+      const imp = (await callTool("import_diagram", {
         json: JSON.stringify({
           database: "mysql",
           tables: [],
@@ -170,10 +178,10 @@ describe("Enums", () => {
           types: [],
         }),
         clearCurrent: true,
-      }) as ToolResult;
+      })) as ToolResult;
       expect(imp.success).toBe(true);
 
-      const diagram = callTool("get_diagram", {}) as ToolResult;
+      const diagram = (await callTool("get_diagram", {})) as ToolResult;
       expect(diagram.summary?.database).toBe("mysql");
       expect(diagram.summary?.enumCount).toBe(0);
     });
@@ -187,79 +195,88 @@ describe("Enums", () => {
   // See specs/tables.e2e-spec.ts for why `{ success: false, message }` and not a
   // throw is what a refusal looks like from here.
   describe("unknown-id rejection", () => {
-    beforeEach(() => {
-      resetDiagram();
-      callTool("set_database", { database: "postgresql" });
+    beforeEach(async () => {
+      await resetDiagram();
+      await callTool("set_database", { database: "postgresql" });
     });
 
-    it("refuses update_enum for a bogus enumId", () => {
-      const add = callTool("add_enum", { name: "priority", values: ["low"] }) as ToolResult;
+    it("refuses update_enum for a bogus enumId", async () => {
+      const add = (await callTool("add_enum", { name: "priority", values: ["low"] })) as ToolResult;
       expect(add.success).toBe(true);
 
-      const upd = callTool("update_enum", {
+      const upd = (await callTool("update_enum", {
         enumId: "nosuchenum",
         values: ["low", "high"],
-      }) as ToolResult;
+      })) as ToolResult;
       expect(upd.success).toBe(false);
       expect(String(upd.message)).toMatch(/not found/i);
 
       // No partial write — the real enum kept its name AND its values.
-      expect(readEnums()).toEqual([{ id: String(add.enumId), name: "priority", values: ["low"] }]);
+      expect(await readEnums()).toEqual([
+        { id: String(add.enumId), name: "priority", values: ["low"] },
+      ]);
     });
 
-    it("refuses a numeric-looking enumId: enum ids are strings, not indices", () => {
+    it("refuses a numeric-looking enumId: enum ids are strings, not indices", async () => {
       // "0" would address the first enum under the areas/notes index model. It
       // must not here — the tool that answers success for "0" is the tool that
       // silently edits the wrong enum next time the order changes.
-      const add = callTool("add_enum", { name: "priority", values: ["low"] }) as ToolResult;
+      const add = (await callTool("add_enum", { name: "priority", values: ["low"] })) as ToolResult;
       expect(add.success).toBe(true);
 
-      const upd = callTool("update_enum", { enumId: "0", name: "byIndex" }) as ToolResult;
+      const upd = (await callTool("update_enum", { enumId: "0", name: "byIndex" })) as ToolResult;
       expect(upd.success).toBe(false);
       expect(String(upd.message)).toMatch(/not found/i);
-      expect(readEnums().map((e) => e.name)).toEqual(["priority"]);
+      expect((await readEnums()).map((e) => e.name)).toEqual(["priority"]);
     });
 
-    it("accepts the same update once the id is the real one", () => {
+    it("accepts the same update once the id is the real one", async () => {
       // The refusal is about the ADDRESS, not the payload.
-      const add = callTool("add_enum", { name: "priority", values: ["low"] }) as ToolResult;
+      const add = (await callTool("add_enum", { name: "priority", values: ["low"] })) as ToolResult;
       const enumId = String(add.enumId);
       expect(
-        (callTool("update_enum", { enumId: "nosuchenum", values: ["low", "high"] }) as ToolResult)
-          .success,
+        (
+          (await callTool("update_enum", {
+            enumId: "nosuchenum",
+            values: ["low", "high"],
+          })) as ToolResult
+        ).success,
       ).toBe(false);
 
-      const upd = callTool("update_enum", { enumId, values: ["low", "high"] }) as ToolResult;
+      const upd = (await callTool("update_enum", {
+        enumId,
+        values: ["low", "high"],
+      })) as ToolResult;
       expect(upd.success).toBe(true);
-      expect(readEnums()[0]?.values).toEqual(["low", "high"]);
+      expect((await readEnums())[0]?.values).toEqual(["low", "high"]);
     });
 
-    it("refuses update_enum for an enum that was deleted", () => {
-      const add = callTool("add_enum", { name: "role", values: ["admin"] }) as ToolResult;
+    it("refuses update_enum for an enum that was deleted", async () => {
+      const add = (await callTool("add_enum", { name: "role", values: ["admin"] })) as ToolResult;
       const enumId = String(add.enumId);
-      expect((callTool("delete_enum", { enumId }) as ToolResult).success).toBe(true);
+      expect(((await callTool("delete_enum", { enumId })) as ToolResult).success).toBe(true);
 
-      const upd = callTool("update_enum", { enumId, name: "renamed" }) as ToolResult;
+      const upd = (await callTool("update_enum", { enumId, name: "renamed" })) as ToolResult;
       expect(upd.success).toBe(false);
       expect(String(upd.message)).toMatch(/not found/i);
-      expect(readEnums()).toEqual([]);
+      expect(await readEnums()).toEqual([]);
     });
   });
 
   describe("golden-file", () => {
-    beforeEach(() => {
-      resetDiagram();
-      callTool("set_database", { database: "postgresql" });
+    beforeEach(async () => {
+      await resetDiagram();
+      await callTool("set_database", { database: "postgresql" });
     });
 
-    it("exports an enum as expected SQL", () => {
-      const add = callTool("add_enum", {
+    it("exports an enum as expected SQL", async () => {
+      const add = (await callTool("add_enum", {
         name: "order_status",
         values: ["placed", "paid", "shipped", "delivered", "cancelled"],
-      }) as ToolResult;
+      })) as ToolResult;
       expect(add.success).toBe(true);
 
-      const exported = callTool("export_sql", {}) as ToolResult;
+      const exported = (await callTool("export_sql", {})) as ToolResult;
       const sql = (exported.sql ?? exported.data?.sql) as string;
       assertMatchesFixture(sql, "enums-canonical.sql");
     });

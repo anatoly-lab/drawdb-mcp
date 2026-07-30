@@ -36,6 +36,32 @@ export default tseslint.config(
       "@typescript-eslint/no-explicit-any": "off",
     },
   },
+  // TYPE-AWARE LINTING, for two rules and two rules only.
+  //
+  // This suite is ~300 `await callTool(...)` sites plus Playwright calls, and
+  // the one mistake that costs it its meaning is a promise nobody waits on: a
+  // dropped `await` makes an assertion run against a value that has not arrived
+  // (or run at all after the test ended) and the test PASSES. Only these two
+  // rules catch that, and only with the type checker wired up — hence
+  // `projectService`, which resolves every linted file through
+  // `tsconfig.json`'s `include: ["**/*.ts"]`.
+  //
+  // Not `recommended-type-checked` wholesale: that adds ~25 further rules with
+  // no bearing on this failure mode, and this config deliberately mirrors
+  // `apps/backend/eslint.config.mjs` otherwise.
+  {
+    files: ["**/*.ts"],
+    languageOptions: {
+      parserOptions: {
+        projectService: true,
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    rules: {
+      "@typescript-eslint/no-floating-promises": "error",
+      "@typescript-eslint/no-misused-promises": "error",
+    },
+  },
   {
     ignores: ["dist/**", "node_modules/**", "fixtures/**"],
   },

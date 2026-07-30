@@ -8,7 +8,7 @@ import {
   interceptRemoteControlSocket,
   setKeeperHealSuppressed,
 } from "../helpers/keeper";
-import { callTool, callToolAsync } from "../helpers/mcp";
+import { callTool } from "../helpers/mcp";
 import { resetDiagram } from "../helpers/reset";
 
 interface ToolResult {
@@ -69,8 +69,8 @@ async function waitUntil(describe: string, check: () => boolean | Promise<boolea
   throw new Error(`Timed out after ${POLL_TIMEOUT_MS}ms waiting for: ${describe}`);
 }
 
-function diagramTableNames(): string[] {
-  const diagram = callTool("get_diagram", {}) as ToolResult;
+async function diagramTableNames(): Promise<string[]> {
+  const diagram = (await callTool("get_diagram", {})) as ToolResult;
   return (diagram.summary?.tables ?? []).map((t) => t.name);
 }
 
@@ -99,9 +99,9 @@ async function waitUntilGuiAway(): Promise<void> {
 
 /** Run `fn` against the page the browser keeper is holding. */
 async function withKeeperPage<T>(fn: (page: Page) => Promise<T>): Promise<T> {
-  // Attached per interaction rather than once per file: `callTool` shells out
-  // with `execFileSync`, which BLOCKS this process for the duration of the MCP
-  // call, and there is no reason to hold a live CDP socket across that.
+  // Attached per interaction rather than once per file: a CDP connection is
+  // cheap to make and there is no reason to hold one open across the MCP calls
+  // between two UI interactions.
   const { browser, page } = await attachToKeeper();
   try {
     return await fn(page);
@@ -208,7 +208,7 @@ describe("Sync (backend as source of truth)", () => {
       await waitForWsConnected(page);
       await dismissDatabasePicker(page);
     });
-    resetDiagram();
+    await resetDiagram();
   });
 
   afterAll(async () => {
@@ -252,11 +252,11 @@ describe("Sync (backend as source of truth)", () => {
 
     // The op rides a debounced, single-flight queue, so poll for the ARRIVAL
     // rather than guessing how long it takes.
-    await waitUntil(`the UI-created table "${uiTableName}" to reach the backend`, () =>
-      diagramTableNames().includes(uiTableName),
+    await waitUntil(`the UI-created table "${uiTableName}" to reach the backend`, async () =>
+      (await diagramTableNames()).includes(uiTableName),
     );
 
-    const diagram = callTool("get_diagram", {}) as ToolResult;
+    const diagram = (await callTool("get_diagram", {})) as ToolResult;
     expect(diagram.success).toBe(true);
     expect(diagram.summary?.tableCount).toBe(1);
     expect((diagram.summary?.tables ?? []).map((t) => t.name)).toContain(uiTableName);
@@ -268,10 +268,10 @@ describe("Sync (backend as source of truth)", () => {
     // of truth they would all still pass with the server->client push
     // completely broken — the browser would just sit there showing a stale
     // document. This is the one test that fails in that world.
-    const added = callTool("add_table", {
+    const added = (await callTool("add_table", {
       name: pushedTableName,
       fields: [{ name: "id", type: "INTEGER", primary: true, notNull: true }],
-    }) as ToolResult;
+    })) as ToolResult;
     expect(added.success).toBe(true);
 
     await withKeeperPage(async (page) => {
@@ -301,14 +301,14 @@ describe("Sync (backend as source of truth)", () => {
 
     // 2. Headless write + headless read. Before phase 3 both threw
     //    "DrawDB client is not connected".
-    const added = callTool("add_table", {
+    const added = (await callTool("add_table", {
       name: headlessTableName,
       fields: [{ name: "id", type: "INTEGER", primary: true, notNull: true }],
-    }) as ToolResult;
+    })) as ToolResult;
     expect(added.success).toBe(true);
     expect(typeof added.tableId).toBe("string");
 
-    const headlessDiagram = callTool("get_diagram", {}) as ToolResult;
+    const headlessDiagram = (await callTool("get_diagram", {})) as ToolResult;
     expect(headlessDiagram.success).toBe(true);
     expect((headlessDiagram.summary?.tables ?? []).map((t) => t.name)).toEqual(
       expect.arrayContaining([uiTableName, headlessTableName]),
@@ -329,7 +329,7 @@ describe("Sync (backend as source of truth)", () => {
   });
 
   it("agrees with the GUI after the reconnect", async () => {
-    const exported = callTool("export_diagram", { formatted: false }) as ToolResult;
+    const exported = (await callTool("export_diagram", { formatted: false })) as ToolResult;
     expect(exported.success).toBe(true);
     const diagram = JSON.parse(exported.json as string) as ExportedDiagram;
 
@@ -367,7 +367,8 @@ describe("Sync (backend as source of truth)", () => {
     // that reconnects by itself rather than a suite with no browser. What a
     // crash CAN leave behind is the suppressed keeper heal, so `afterAll`
     // clears that too.
-    const tableCountBefore = (callTool("get_diagram", {}) as ToolResult).summary?.tableCount;
+    const tableCountBefore = ((await callTool("get_diagram", {})) as ToolResult).summary
+      ?.tableCount;
     expect(typeof tableCountBefore).toBe("number");
 
     await withKeeperPage(async (page) => {
@@ -439,7 +440,7 @@ describe("Sync (backend as source of truth)", () => {
 
     // Nothing was written while the tab was locked — the read-only state is
     // about the DOCUMENT, not just about the buttons.
-    const after = callTool("get_diagram", {}) as ToolResult;
+    const after = (await callTool("get_diagram", {})) as ToolResult;
     expect(after.summary?.tableCount).toBe(tableCountBefore);
   });
 
@@ -458,17 +459,17 @@ describe("Sync (backend as source of truth)", () => {
     const preNewTableName = "before_new_table";
     const outageTableName = "survives_the_outage";
 
-    beforeAll(() => {
-      resetDiagram();
+    beforeAll(async () => {
+      await resetDiagram();
     });
 
     it("swaps the tab onto a fresh document, and the backend adopts it", async () => {
-      const added = callTool("add_table", {
+      const added = (await callTool("add_table", {
         name: preNewTableName,
         fields: [{ name: "id", type: "INTEGER", primary: true, notNull: true }],
-      }) as ToolResult;
+      })) as ToolResult;
       expect(added.success).toBe(true);
-      expect(diagramTableNames()).toContain(preNewTableName);
+      expect(await diagramTableNames()).toContain(preNewTableName);
 
       await withKeeperPage(async (page) => {
         await waitForWsConnected(page);
@@ -494,11 +495,11 @@ describe("Sync (backend as source of truth)", () => {
       // The backend's half. The DOC op the swap submits carries `clearCurrent`,
       // so the authoritative state is REPLACED — a merge would leave the table
       // the tab has just walked away from sitting in the diagram of record.
-      await waitUntil("the backend to hold the new, empty document", () => {
-        const diagram = callTool("get_diagram", {}) as ToolResult;
+      await waitUntil("the backend to hold the new, empty document", async () => {
+        const diagram = (await callTool("get_diagram", {})) as ToolResult;
         return diagram.summary?.tableCount === 0;
       });
-      expect(diagramTableNames()).not.toContain(preNewTableName);
+      expect(await diagramTableNames()).not.toContain(preNewTableName);
 
       // The OUTGOING diagram is only gone from the backend: it is still a row
       // in Dexie, reachable from Open. That half is the editor's own business
@@ -513,12 +514,12 @@ describe("Sync (backend as source of truth)", () => {
       // whole document the backend never hears about, plus a new Dexie identity
       // for the tab. So the menu entry is disabled off `layout.readOnly` — this
       // pins that, and pins that the diagram of record survives the outage.
-      const added = callTool("add_table", {
+      const added = (await callTool("add_table", {
         name: outageTableName,
         fields: [{ name: "id", type: "INTEGER", primary: true, notNull: true }],
-      }) as ToolResult;
+      })) as ToolResult;
       expect(added.success).toBe(true);
-      const before = diagramTableNames();
+      const before = await diagramTableNames();
       expect(before).toContain(outageTableName);
 
       await withKeeperPage(async (page) => {
@@ -601,14 +602,14 @@ describe("Sync (backend as source of truth)", () => {
 
       // The document of record is untouched: no empty diagram was ever
       // submitted, and the reconnect handshake did not adopt one either.
-      expect([...diagramTableNames()].sort()).toEqual([...before].sort());
+      expect([...(await diagramTableNames())].sort()).toEqual([...before].sort());
     });
   });
 
   /**
    * Two MCP writes IN FLIGHT AT ONCE, which nothing else in the suite does —
-   * every other spec calls `callTool`, and that blocks the process until the
-   * answer comes back.
+   * every other spec awaits each `callTool` before making the next one, so no
+   * two of its calls ever overlap.
    *
    * Worth its own test because of what areas and notes are: their ids are ARRAY
    * INDICES, reassigned on every change, and `add_note` is not even one op but
@@ -622,14 +623,18 @@ describe("Sync (backend as source of truth)", () => {
     const areaNames = ["parallel_area_a", "parallel_area_b", "parallel_area_c"];
     const noteContents = ["parallel note a", "parallel note b", "parallel note c"];
 
-    beforeAll(() => {
-      resetDiagram();
+    beforeAll(async () => {
+      await resetDiagram();
     });
 
     it("keeps index ids and their entities in step when writes overlap", async () => {
+      // NOT awaited one by one: every call is STARTED here and only then are
+      // they collected, so all six are on the wire at the same time over the
+      // one shared session. Awaiting inside the `map` would serialise them and
+      // this test would silently stop testing anything.
       const results = (await Promise.all([
-        ...areaNames.map((name) => callToolAsync("add_area", { name })),
-        ...noteContents.map((content) => callToolAsync("add_note", { title: content, content })),
+        ...areaNames.map((name) => callTool("add_area", { name })),
+        ...noteContents.map((content) => callTool("add_note", { title: content, content })),
       ])) as ToolResult[];
 
       for (const result of results) {
@@ -645,7 +650,7 @@ describe("Sync (backend as source of truth)", () => {
       expect([...areaIds].sort(ascending)).toEqual([0, 1, 2]);
       expect([...noteIds].sort(ascending)).toEqual([0, 1, 2]);
 
-      const diagram = callTool("get_diagram", {}) as ToolResult;
+      const diagram = (await callTool("get_diagram", {})) as ToolResult;
       expect(diagram.summary?.areaCount).toBe(areaNames.length);
       expect(diagram.summary?.noteCount).toBe(noteContents.length);
 

@@ -14,11 +14,11 @@ interface ToolResult {
   [k: string]: unknown;
 }
 
-function addTableWithIdField(): { tableId: string; idFieldId: string } {
-  const add = callTool("add_table", {
+async function addTableWithIdField(): Promise<{ tableId: string; idFieldId: string }> {
+  const add = (await callTool("add_table", {
     name: "items",
     fields: [{ name: "id", type: "INTEGER", primary: true, notNull: true }],
-  }) as ToolResult;
+  })) as ToolResult;
   expect(add.success).toBe(true);
   const tableId = add.tableId as string;
   const fieldIds = add.fieldIds ?? [];
@@ -27,67 +27,67 @@ function addTableWithIdField(): { tableId: string; idFieldId: string } {
 }
 
 describe("Fields", () => {
-  it("smoke: tools/list includes expected field tools", () => {
-    const tools = listTools();
+  it("smoke: tools/list includes expected field tools", async () => {
+    const tools = await listTools();
     const names = tools.map((t) => t.name);
     expect(names).toEqual(expect.arrayContaining(["add_field", "update_field", "delete_field"]));
   });
 
   describe("behavioral", () => {
-    beforeEach(() => {
-      resetDiagram();
+    beforeEach(async () => {
+      await resetDiagram();
     });
 
-    it("adds a field to an existing table", () => {
-      const { tableId } = addTableWithIdField();
+    it("adds a field to an existing table", async () => {
+      const { tableId } = await addTableWithIdField();
 
-      const add = callTool("add_field", {
+      const add = (await callTool("add_field", {
         tableId,
         name: "description",
         type: "TEXT",
-      }) as ToolResult;
+      })) as ToolResult;
       expect(add.success).toBe(true);
       expect(typeof add.fieldId).toBe("string");
 
-      const got = callTool("get_table", { tableId }) as ToolResult;
+      const got = (await callTool("get_table", { tableId })) as ToolResult;
       const names = (got.table?.fields ?? []).map((f) => f.name);
       expect(names).toContain("description");
     });
 
-    it("updates a field type", () => {
-      const { tableId } = addTableWithIdField();
-      const add = callTool("add_field", {
+    it("updates a field type", async () => {
+      const { tableId } = await addTableWithIdField();
+      const add = (await callTool("add_field", {
         tableId,
         name: "amount",
         type: "INTEGER",
-      }) as ToolResult;
+      })) as ToolResult;
       const fieldId = add.fieldId as string;
 
-      const upd = callTool("update_field", {
+      const upd = (await callTool("update_field", {
         tableId,
         fieldId,
         type: "BIGINT",
-      }) as ToolResult;
+      })) as ToolResult;
       expect(upd.success).toBe(true);
 
-      const got = callTool("get_table", { tableId }) as ToolResult;
+      const got = (await callTool("get_table", { tableId })) as ToolResult;
       const updated = (got.table?.fields ?? []).find((f) => f.id === fieldId);
       expect(updated?.type).toBe("BIGINT");
     });
 
-    it("deletes a field", () => {
-      const { tableId } = addTableWithIdField();
-      const add = callTool("add_field", {
+    it("deletes a field", async () => {
+      const { tableId } = await addTableWithIdField();
+      const add = (await callTool("add_field", {
         tableId,
         name: "temporary",
         type: "TEXT",
-      }) as ToolResult;
+      })) as ToolResult;
       const fieldId = add.fieldId as string;
 
-      const del = callTool("delete_field", { tableId, fieldId }) as ToolResult;
+      const del = (await callTool("delete_field", { tableId, fieldId })) as ToolResult;
       expect(del.success).toBe(true);
 
-      const got = callTool("get_table", { tableId }) as ToolResult;
+      const got = (await callTool("get_table", { tableId })) as ToolResult;
       const names = (got.table?.fields ?? []).map((f) => f.name);
       expect(names).not.toContain("temporary");
     });
@@ -105,81 +105,81 @@ describe("Fields", () => {
   // pass just as happily on an unrelated failure — and then read the diagram
   // back, because "reported an error" and "changed nothing" are two claims.
   describe("unknown-id rejection", () => {
-    beforeEach(() => {
-      resetDiagram();
+    beforeEach(async () => {
+      await resetDiagram();
     });
 
-    it("refuses update_field for a bogus fieldId on a real table", () => {
-      const { tableId, idFieldId } = addTableWithIdField();
+    it("refuses update_field for a bogus fieldId on a real table", async () => {
+      const { tableId, idFieldId } = await addTableWithIdField();
 
-      const upd = callTool("update_field", {
+      const upd = (await callTool("update_field", {
         tableId,
         fieldId: "nosuchfield",
         name: "renamed",
-      }) as ToolResult;
+      })) as ToolResult;
       expect(upd.success).toBe(false);
       expect(String(upd.message)).toMatch(/not found/i);
 
       // The table is untouched — no partial write, and still readable.
-      const got = callTool("get_table", { tableId }) as ToolResult;
+      const got = (await callTool("get_table", { tableId })) as ToolResult;
       expect(got.success).toBe(true);
       const fields = got.table?.fields ?? [];
       expect(fields.map((f) => f.id)).toEqual([idFieldId]);
       expect(fields.map((f) => f.name)).toEqual(["id"]);
     });
 
-    it("refuses update_field for a bogus tableId", () => {
-      const { tableId, idFieldId } = addTableWithIdField();
+    it("refuses update_field for a bogus tableId", async () => {
+      const { tableId, idFieldId } = await addTableWithIdField();
 
-      const upd = callTool("update_field", {
+      const upd = (await callTool("update_field", {
         tableId: "nosuchtable",
         fieldId: idFieldId,
         name: "renamed",
-      }) as ToolResult;
+      })) as ToolResult;
       expect(upd.success).toBe(false);
       expect(String(upd.message)).toMatch(/not found/i);
 
       // A real field id on the wrong table must not be found by a global scan.
-      const got = callTool("get_table", { tableId }) as ToolResult;
+      const got = (await callTool("get_table", { tableId })) as ToolResult;
       expect((got.table?.fields ?? []).map((f) => f.name)).toEqual(["id"]);
     });
 
-    it("accepts the same update once the ids are the real ones", () => {
+    it("accepts the same update once the ids are the real ones", async () => {
       // The refusal is about the ADDRESS, not the payload — same `name`, same
       // diagram, real ids.
-      const { tableId, idFieldId } = addTableWithIdField();
+      const { tableId, idFieldId } = await addTableWithIdField();
       expect(
         (
-          callTool("update_field", {
+          (await callTool("update_field", {
             tableId,
             fieldId: "nosuchfield",
             name: "renamed",
-          }) as ToolResult
+          })) as ToolResult
         ).success,
       ).toBe(false);
 
-      const upd = callTool("update_field", {
+      const upd = (await callTool("update_field", {
         tableId,
         fieldId: idFieldId,
         name: "renamed",
-      }) as ToolResult;
+      })) as ToolResult;
       expect(upd.success).toBe(true);
 
-      const got = callTool("get_table", { tableId }) as ToolResult;
+      const got = (await callTool("get_table", { tableId })) as ToolResult;
       expect((got.table?.fields ?? []).map((f) => f.name)).toEqual(["renamed"]);
     });
   });
 
   describe("golden-file", () => {
-    beforeEach(() => {
-      resetDiagram();
+    beforeEach(async () => {
+      await resetDiagram();
     });
 
-    it("exports a 4-field table as expected SQL", () => {
-      const setDb = callTool("set_database", { database: "postgresql" }) as ToolResult;
+    it("exports a 4-field table as expected SQL", async () => {
+      const setDb = (await callTool("set_database", { database: "postgresql" })) as ToolResult;
       expect(setDb.success).toBe(true);
 
-      const add = callTool("add_table", {
+      const add = (await callTool("add_table", {
         name: "products",
         fields: [
           { name: "id", type: "SERIAL", primary: true, notNull: true },
@@ -187,10 +187,10 @@ describe("Fields", () => {
           { name: "price", type: "NUMERIC", notNull: true },
           { name: "active", type: "BOOLEAN", notNull: true, default: "true" },
         ],
-      }) as ToolResult;
+      })) as ToolResult;
       expect(add.success).toBe(true);
 
-      const exported = callTool("export_sql", {}) as ToolResult;
+      const exported = (await callTool("export_sql", {})) as ToolResult;
       const sql = (exported.sql ?? exported.data?.sql) as string;
       assertMatchesFixture(sql, "fields-canonical.sql");
     });

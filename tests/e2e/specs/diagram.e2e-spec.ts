@@ -95,8 +95,8 @@ const LEGACY_NUMERIC_DIAGRAM = {
 };
 
 describe("Diagram", () => {
-  it("smoke: tools/list includes expected diagram tools", () => {
-    const tools = listTools();
+  it("smoke: tools/list includes expected diagram tools", async () => {
+    const tools = await listTools();
     const names = tools.map((t) => t.name);
     expect(names).toEqual(
       expect.arrayContaining(["get_diagram", "import_diagram", "export_diagram"]),
@@ -104,32 +104,32 @@ describe("Diagram", () => {
   });
 
   describe("behavioral", () => {
-    beforeEach(() => {
-      resetDiagram();
+    beforeEach(async () => {
+      await resetDiagram();
     });
 
-    it("returns an empty diagram after reset", () => {
-      const diagram = callTool("get_diagram", {}) as ToolResult;
+    it("returns an empty diagram after reset", async () => {
+      const diagram = (await callTool("get_diagram", {})) as ToolResult;
       expect(diagram.success).toBe(true);
       expect(diagram.summary?.tableCount).toBe(0);
       expect(diagram.summary?.relationshipCount).toBe(0);
     });
 
-    it("imports a diagram and replaces state", () => {
+    it("imports a diagram and replaces state", async () => {
       const fixtureJson = loadFixture("diagram-canonical.json");
-      const imp = callTool("import_diagram", {
+      const imp = (await callTool("import_diagram", {
         json: fixtureJson,
         clearCurrent: true,
-      }) as ToolResult;
+      })) as ToolResult;
       expect(imp.success).toBe(true);
 
-      const diagram = callTool("get_diagram", {}) as ToolResult;
+      const diagram = (await callTool("get_diagram", {})) as ToolResult;
       expect(diagram.success).toBe(true);
       expect(diagram.summary?.tableCount).toBeGreaterThan(0);
     });
 
-    it("export_diagram returns parseable JSON", () => {
-      const exported = callTool("export_diagram", { formatted: false }) as ToolResult;
+    it("export_diagram returns parseable JSON", async () => {
+      const exported = (await callTool("export_diagram", { formatted: false })) as ToolResult;
       expect(exported.success).toBe(true);
       expect(typeof exported.json).toBe("string");
       const parsed = JSON.parse(exported.json as string) as Record<string, unknown>;
@@ -137,15 +137,15 @@ describe("Diagram", () => {
       expect(parsed).toHaveProperty("relationships");
     });
 
-    it("export_diagram summarises every collection its JSON carries", () => {
+    it("export_diagram summarises every collection its JSON carries", async () => {
       // The summary is a table of contents for `json`, so a collection that is
       // in the payload but not in the counts is a hole: `enums`/`types` were
       // missing, which made a PostgreSQL export look empty of both.
-      callTool("set_database", { database: "postgresql" });
-      callTool("add_enum", { name: "user_role", values: ["admin", "user"] });
-      callTool("add_type", { name: "address", fields: [{ name: "city", type: "VARCHAR" }] });
+      await callTool("set_database", { database: "postgresql" });
+      await callTool("add_enum", { name: "user_role", values: ["admin", "user"] });
+      await callTool("add_type", { name: "address", fields: [{ name: "city", type: "VARCHAR" }] });
 
-      const exported = callTool("export_diagram", { formatted: false }) as ToolResult;
+      const exported = (await callTool("export_diagram", { formatted: false })) as ToolResult;
       const payload = JSON.parse(exported.json as string) as {
         enums: unknown[];
         types: unknown[];
@@ -157,18 +157,21 @@ describe("Diagram", () => {
       expect(exported.summary?.typeCount).toBe(1);
     });
 
-    it("round-trips export -> import -> export to the same JSON", () => {
-      callTool("add_table", {
+    it("round-trips export -> import -> export to the same JSON", async () => {
+      await callTool("add_table", {
         name: "roundtrip",
         fields: [{ name: "id", type: "INTEGER", primary: true, notNull: true }],
       });
-      const first = callTool("export_diagram", { formatted: false }) as ToolResult;
+      const first = (await callTool("export_diagram", { formatted: false })) as ToolResult;
       const firstJson = first.json as string;
 
-      const imp = callTool("import_diagram", { json: firstJson, clearCurrent: true }) as ToolResult;
+      const imp = (await callTool("import_diagram", {
+        json: firstJson,
+        clearCurrent: true,
+      })) as ToolResult;
       expect(imp.success).toBe(true);
 
-      const second = callTool("export_diagram", { formatted: false }) as ToolResult;
+      const second = (await callTool("export_diagram", { formatted: false })) as ToolResult;
       expect(second.json).toBe(firstJson);
     });
   });
@@ -180,15 +183,15 @@ describe("Diagram", () => {
   // reason about). A rejected import is the answer; the tool surfaces it as
   // `{ success: false, message }` (see helpers/mcp.ts).
   describe("dialect validation", () => {
-    beforeEach(() => {
-      resetDiagram();
+    beforeEach(async () => {
+      await resetDiagram();
     });
 
-    it("rejects an import naming a dialect drawdb does not have", () => {
-      const imp = callTool("import_diagram", {
+    it("rejects an import naming a dialect drawdb does not have", async () => {
+      const imp = (await callTool("import_diagram", {
         json: JSON.stringify({ ...LEGACY_NUMERIC_DIAGRAM, database: "duckdb" }),
         clearCurrent: true,
-      }) as ToolResult;
+      })) as ToolResult;
 
       expect(imp.success).toBe(false);
       // The message names the offending key and every legal value, so the caller
@@ -198,23 +201,23 @@ describe("Diagram", () => {
 
       // Nothing was committed: the diagram is still the empty one, and still
       // readable (a rejected write must not leave the store unusable).
-      const diagram = callTool("get_diagram", {}) as ToolResult;
+      const diagram = (await callTool("get_diagram", {})) as ToolResult;
       expect(diagram.success).toBe(true);
       expect(diagram.summary?.tableCount).toBe(0);
       expect(diagram.summary?.database).toBe("generic");
     });
 
-    it("cannot even submit a bogus dialect through set_database", () => {
+    it("cannot even submit a bogus dialect through set_database", async () => {
       // Different layer, deliberately: `set_database`'s own `@Tool` parameter is
       // already a `z.enum` of the seven ids, so this is refused at the MCP INPUT
       // boundary and never reaches the domain. The envelope of an input-schema
       // rejection is the transport's, not a tool result, so all this can pin is
       // "did not succeed, changed nothing" — the domain-level version of the
       // same guard is the import test above.
-      const setDb = callTool("set_database", { database: "duckdb" }) as ToolResult;
+      const setDb = (await callTool("set_database", { database: "duckdb" })) as ToolResult;
       expect(setDb.success).not.toBe(true);
 
-      expect((callTool("get_diagram", {}) as ToolResult).summary?.database).toBe("generic");
+      expect(((await callTool("get_diagram", {})) as ToolResult).summary?.database).toBe("generic");
     });
   });
 
@@ -224,18 +227,18 @@ describe("Diagram", () => {
   // schema (and therefore the wire) refuses. The reducer re-mints them instead of
   // failing the import.
   describe("legacy id normalisation", () => {
-    beforeEach(() => {
-      resetDiagram();
+    beforeEach(async () => {
+      await resetDiagram();
     });
 
-    it("imports a numeric-id diagram and re-points its relationship", () => {
-      const imp = callTool("import_diagram", {
+    it("imports a numeric-id diagram and re-points its relationship", async () => {
+      const imp = (await callTool("import_diagram", {
         json: JSON.stringify(LEGACY_NUMERIC_DIAGRAM),
         clearCurrent: true,
-      }) as ToolResult;
+      })) as ToolResult;
       expect(imp.success).toBe(true);
 
-      const diagram = callTool("get_diagram", {}) as ToolResult;
+      const diagram = (await callTool("get_diagram", {})) as ToolResult;
       expect(diagram.success).toBe(true);
       expect(diagram.summary?.tableCount).toBe(2);
       // THE PART A "STRINGIFY EVERY ID" FIX WOULD HAVE LOST: the relationship
@@ -244,7 +247,7 @@ describe("Diagram", () => {
 
       // Every id is a string now, and the SQL export (which walks the
       // relationship endpoints) still renders the foreign key.
-      const exported = callTool("export_diagram", { formatted: false }) as ToolResult;
+      const exported = (await callTool("export_diagram", { formatted: false })) as ToolResult;
       const state = JSON.parse(exported.json as string) as {
         tables: { id: unknown; fields: { id: unknown }[] }[];
         relationships: { startTableId: unknown; endTableId: unknown }[];
@@ -257,11 +260,11 @@ describe("Diagram", () => {
       expect(tableIds).toContain(state.relationships[0]?.startTableId);
       expect(tableIds).toContain(state.relationships[0]?.endTableId);
 
-      const sql = callTool("export_sql", {}) as ToolResult;
+      const sql = (await callTool("export_sql", {})) as ToolResult;
       expect(String(sql.sql ?? sql.data?.sql)).toMatch(/FOREIGN KEY/i);
     });
 
-    it("reports the relationships it could NOT keep", () => {
+    it("reports the relationships it could NOT keep", async () => {
       // The import repairs what it can and drops what it cannot — an endpoint
       // naming a table the payload never defines is unrepairable. A silent drop
       // would leave a caller (usually an AI) believing it had created a foreign
@@ -273,10 +276,10 @@ describe("Diagram", () => {
         ],
       };
 
-      const imp = callTool("import_diagram", {
+      const imp = (await callTool("import_diagram", {
         json: JSON.stringify(dangling),
         clearCurrent: true,
-      }) as ToolResult;
+      })) as ToolResult;
 
       expect(imp.success).toBe(true);
       // The counts describe the diagram that now exists, not the payload.
@@ -285,24 +288,26 @@ describe("Diagram", () => {
       expect(imp.warnings?.join(" ")).toMatch(/1 relationship\(s\) were not imported/);
       expect(imp.warnings?.join(" ")).toContain("fk_to_nowhere");
 
-      expect((callTool("get_diagram", {}) as ToolResult).summary?.relationshipCount).toBe(0);
+      expect(((await callTool("get_diagram", {})) as ToolResult).summary?.relationshipCount).toBe(
+        0,
+      );
     });
   });
 
   describe("golden-file", () => {
-    beforeEach(() => {
-      resetDiagram();
+    beforeEach(async () => {
+      await resetDiagram();
     });
 
-    it("imports canonical diagram fixture and exports matching SQL", () => {
+    it("imports canonical diagram fixture and exports matching SQL", async () => {
       const fixtureJson = loadFixture("diagram-canonical.json");
-      const imp = callTool("import_diagram", {
+      const imp = (await callTool("import_diagram", {
         json: fixtureJson,
         clearCurrent: true,
-      }) as ToolResult;
+      })) as ToolResult;
       expect(imp.success).toBe(true);
 
-      const exported = callTool("export_sql", {}) as ToolResult;
+      const exported = (await callTool("export_sql", {})) as ToolResult;
       const sql = (exported.sql ?? exported.data?.sql) as string;
       assertMatchesFixture(sql, "diagram-canonical.sql");
     });

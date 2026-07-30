@@ -9,7 +9,7 @@ import {
   startDrawdbContainer,
   stopDrawdbContainer,
 } from "../helpers/containers";
-import { listTools } from "../helpers/mcp";
+import { closeMcpClient, listTools } from "../helpers/mcp";
 
 interface PersistedState {
   containerId: string;
@@ -32,16 +32,27 @@ const KEEPER_READY_TOKEN = "KEEPER_READY";
 const CDP_PROBE_TIMEOUT_MS = 20_000;
 const CDP_PROBE_INTERVAL_MS = 500;
 
+/**
+ * Poll `tools/list` until the container's MCP server answers.
+ *
+ * EACH ATTEMPT USES ITS OWN SHORT-LIVED CLIENT, closed in the `finally`. This
+ * process is not a test worker — it never runs a spec, and Jest gives it no
+ * teardown that shares `helpers/mcp.ts`'s module state — so a session left open
+ * here would be a socket nothing could ever close. `helpers/mcp.ts` reconnects
+ * on demand, so opening and closing per attempt costs one handshake.
+ */
 async function waitForMcpReady(): Promise<void> {
   const deadline = Date.now() + MCP_READY_TIMEOUT_MS;
   let lastErr: unknown;
   while (Date.now() < deadline) {
     try {
-      listTools();
+      await listTools();
       return;
     } catch (err) {
       lastErr = err;
       await new Promise((r) => setTimeout(r, MCP_POLL_INTERVAL_MS));
+    } finally {
+      await closeMcpClient();
     }
   }
   const cause = lastErr instanceof Error ? lastErr.message : String(lastErr);

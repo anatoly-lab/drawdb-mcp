@@ -6,11 +6,12 @@
   "scripts": {
     "test": "jest --config jest.config.js",
     "test:ci": "jest --config jest.config.js --forceExit",
+    "type-check": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint \"specs/**/*.ts\" \"helpers/**/*.ts\" \"setup/**/*.ts\" --fix"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@modelcontextprotocol/inspector": "^0.22.0",
+    "@modelcontextprotocol/sdk": "^1.29.0",
     "@types/jest": "^30.0.0",
     "@types/node": "^26.1.0",
     "eslint": "^10.6.0",

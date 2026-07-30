@@ -26,70 +26,70 @@ interface ExportedType {
  * from "applied it to the wrong type". `export_diagram` serialises the whole
  * authoritative state, which can.
  */
-function readTypes(): ExportedType[] {
-  const exported = callTool("export_diagram", { formatted: false }) as ToolResult;
+async function readTypes(): Promise<ExportedType[]> {
+  const exported = (await callTool("export_diagram", { formatted: false })) as ToolResult;
   expect(exported.success).toBe(true);
   const diagram = JSON.parse(String(exported.json)) as { types?: ExportedType[] };
   return diagram.types ?? [];
 }
 
 describe("Types (PostgreSQL composite)", () => {
-  it("smoke: tools/list includes expected type tools", () => {
-    const tools = listTools();
+  it("smoke: tools/list includes expected type tools", async () => {
+    const tools = await listTools();
     const names = tools.map((t) => t.name);
     expect(names).toEqual(expect.arrayContaining(["add_type", "update_type", "delete_type"]));
   });
 
   describe("behavioral", () => {
-    beforeEach(() => {
-      resetDiagram();
-      const setDb = callTool("set_database", { database: "postgresql" }) as ToolResult;
+    beforeEach(async () => {
+      await resetDiagram();
+      const setDb = (await callTool("set_database", { database: "postgresql" })) as ToolResult;
       expect(setDb.success).toBe(true);
     });
 
-    it("adds a composite type with fields", () => {
-      const add = callTool("add_type", {
+    it("adds a composite type with fields", async () => {
+      const add = (await callTool("add_type", {
         name: "address_type",
         fields: [
           { name: "street", type: "VARCHAR" },
           { name: "city", type: "VARCHAR" },
         ],
-      }) as ToolResult;
+      })) as ToolResult;
       expect(add.success).toBe(true);
       expect(add.typeId !== undefined).toBe(true);
 
-      const diagram = callTool("get_diagram", {}) as ToolResult;
+      const diagram = (await callTool("get_diagram", {})) as ToolResult;
       expect(diagram.summary?.typeCount).toBe(1);
     });
 
-    it("updates a composite type", () => {
-      const add = callTool("add_type", {
+    it("updates a composite type", async () => {
+      const add = (await callTool("add_type", {
         name: "point_type",
         fields: [{ name: "x", type: "NUMERIC" }],
-      }) as ToolResult;
+      })) as ToolResult;
       const typeId = String(add.typeId);
 
-      const upd = callTool("update_type", {
+      const upd = (await callTool("update_type", {
         typeId,
         fields: [
           { name: "x", type: "NUMERIC" },
           { name: "y", type: "NUMERIC" },
         ],
-      }) as ToolResult;
+      })) as ToolResult;
       expect(upd.success).toBe(true);
     });
 
-    it("deletes a composite type", () => {
-      const add = callTool("add_type", {
+    it("deletes a composite type", async () => {
+      const add = (await callTool("add_type", {
         name: "tmp_type",
         fields: [{ name: "val", type: "INTEGER" }],
-      }) as ToolResult;
+      })) as ToolResult;
       const typeId = String(add.typeId);
 
-      const del = callTool("delete_type", { typeId }) as ToolResult;
+      const del = (await callTool("delete_type", { typeId })) as ToolResult;
       expect(del.success).toBe(true);
 
-      const diagram = callTool("get_diagram", {}) as ToolResult;
+      const diagram = (await callTool("get_diagram", {})) as ToolResult;
       expect(diagram.summary?.typeCount).toBe(0);
     });
   });
@@ -99,54 +99,57 @@ describe("Types (PostgreSQL composite)", () => {
   // transcribed verbatim from the GUI's `databases` table. A test that assumed
   // "enums and types travel together" would be wrong about the default dialect.
   describe("dialect capability gate", () => {
-    beforeEach(() => {
-      resetDiagram();
+    beforeEach(async () => {
+      await resetDiagram();
     });
 
-    it("refuses add_type on a dialect that does not model custom types", () => {
-      const setDb = callTool("set_database", { database: "mysql" }) as ToolResult;
+    it("refuses add_type on a dialect that does not model custom types", async () => {
+      const setDb = (await callTool("set_database", { database: "mysql" })) as ToolResult;
       expect(setDb.success).toBe(true);
 
-      const add = callTool("add_type", {
+      const add = (await callTool("add_type", {
         name: "address_type",
         fields: [{ name: "street", type: "VARCHAR" }],
-      }) as ToolResult;
+      })) as ToolResult;
       expect(add.success).toBe(false);
       expect(String(add.message)).toMatch(/not supported/i);
       expect(String(add.message)).toMatch(/mysql/);
 
-      const diagram = callTool("get_diagram", {}) as ToolResult;
+      const diagram = (await callTool("get_diagram", {})) as ToolResult;
       expect(diagram.success).toBe(true);
       expect(diagram.summary?.typeCount).toBe(0);
     });
 
-    it("allows add_type on the DEFAULT generic dialect (which has types, not enums)", () => {
+    it("allows add_type on the DEFAULT generic dialect (which has types, not enums)", async () => {
       // `resetDiagram` leaves the diagram on `generic`; no set_database here on
       // purpose, that is the point of the test.
-      const add = callTool("add_type", {
+      const add = (await callTool("add_type", {
         name: "address_type",
         fields: [{ name: "street", type: "VARCHAR" }],
-      }) as ToolResult;
+      })) as ToolResult;
       expect(add.success).toBe(true);
 
-      const rejected = callTool("add_enum", { name: "role", values: ["admin"] }) as ToolResult;
+      const rejected = (await callTool("add_enum", {
+        name: "role",
+        values: ["admin"],
+      })) as ToolResult;
       expect(rejected.success).toBe(false);
       expect(String(rejected.message)).toMatch(/not supported/i);
     });
 
-    it("refuses a dialect switch that would orphan existing types", () => {
-      callTool("set_database", { database: "postgresql" });
-      const add = callTool("add_type", {
+    it("refuses a dialect switch that would orphan existing types", async () => {
+      await callTool("set_database", { database: "postgresql" });
+      const add = (await callTool("add_type", {
         name: "address_type",
         fields: [{ name: "street", type: "VARCHAR" }],
-      }) as ToolResult;
+      })) as ToolResult;
       expect(add.success).toBe(true);
 
-      const setDb = callTool("set_database", { database: "mysql" }) as ToolResult;
+      const setDb = (await callTool("set_database", { database: "mysql" })) as ToolResult;
       expect(setDb.success).toBe(false);
       expect(String(setDb.message)).toMatch(/does not support custom types/i);
 
-      const diagram = callTool("get_diagram", {}) as ToolResult;
+      const diagram = (await callTool("get_diagram", {})) as ToolResult;
       expect(diagram.summary?.database).toBe("postgresql");
       expect(diagram.summary?.typeCount).toBe(1);
     });
@@ -165,25 +168,25 @@ describe("Types (PostgreSQL composite)", () => {
   // See specs/tables.e2e-spec.ts for why `{ success: false, message }` and not a
   // throw is what a refusal looks like from here.
   describe("unknown-id rejection", () => {
-    beforeEach(() => {
-      resetDiagram();
-      callTool("set_database", { database: "postgresql" });
+    beforeEach(async () => {
+      await resetDiagram();
+      await callTool("set_database", { database: "postgresql" });
     });
 
-    it("refuses update_type for a bogus typeId", () => {
-      const add = callTool("add_type", {
+    it("refuses update_type for a bogus typeId", async () => {
+      const add = (await callTool("add_type", {
         name: "point_type",
         fields: [{ name: "x", type: "NUMERIC" }],
-      }) as ToolResult;
+      })) as ToolResult;
       expect(add.success).toBe(true);
 
-      const upd = callTool("update_type", {
+      const upd = (await callTool("update_type", {
         typeId: "nosuchtype",
         fields: [
           { name: "x", type: "NUMERIC" },
           { name: "y", type: "NUMERIC" },
         ],
-      }) as ToolResult;
+      })) as ToolResult;
       expect(upd.success).toBe(false);
       expect(String(upd.message)).toMatch(/not found/i);
 
@@ -193,75 +196,77 @@ describe("Types (PostgreSQL composite)", () => {
       // its way out is not observable from here (ids are nanoids, and this reads
       // names); it is pinned by "rejects an unknown id WITHOUT consuming the id
       // generator" in packages/diagram-core/test/types.test.ts.
-      const types = readTypes();
+      const types = await readTypes();
       expect(types.map((t) => t.name)).toEqual(["point_type"]);
       expect(types[0]?.fields.map((f) => f.name)).toEqual(["x"]);
     });
 
-    it("refuses a numeric-looking typeId: over MCP an id is never an index", () => {
-      const add = callTool("add_type", {
+    it("refuses a numeric-looking typeId: over MCP an id is never an index", async () => {
+      const add = (await callTool("add_type", {
         name: "point_type",
         fields: [{ name: "x", type: "NUMERIC" }],
-      }) as ToolResult;
+      })) as ToolResult;
       expect(add.success).toBe(true);
 
-      const upd = callTool("update_type", { typeId: "0", name: "byIndex" }) as ToolResult;
+      const upd = (await callTool("update_type", { typeId: "0", name: "byIndex" })) as ToolResult;
       expect(upd.success).toBe(false);
       expect(String(upd.message)).toMatch(/not found/i);
-      expect(readTypes().map((t) => t.name)).toEqual(["point_type"]);
+      expect((await readTypes()).map((t) => t.name)).toEqual(["point_type"]);
     });
 
-    it("accepts the same update once the id is the real one", () => {
+    it("accepts the same update once the id is the real one", async () => {
       // The refusal is about the ADDRESS, not the payload.
-      const add = callTool("add_type", {
+      const add = (await callTool("add_type", {
         name: "point_type",
         fields: [{ name: "x", type: "NUMERIC" }],
-      }) as ToolResult;
+      })) as ToolResult;
       const typeId = String(add.typeId);
       const fields = [
         { name: "x", type: "NUMERIC" },
         { name: "y", type: "NUMERIC" },
       ];
       expect(
-        (callTool("update_type", { typeId: "nosuchtype", fields }) as ToolResult).success,
+        ((await callTool("update_type", { typeId: "nosuchtype", fields })) as ToolResult).success,
       ).toBe(false);
 
-      expect((callTool("update_type", { typeId, fields }) as ToolResult).success).toBe(true);
-      expect(readTypes()[0]?.fields.map((f) => f.name)).toEqual(["x", "y"]);
+      expect(((await callTool("update_type", { typeId, fields })) as ToolResult).success).toBe(
+        true,
+      );
+      expect((await readTypes())[0]?.fields.map((f) => f.name)).toEqual(["x", "y"]);
     });
 
-    it("refuses update_type for a type that was deleted", () => {
-      const add = callTool("add_type", {
+    it("refuses update_type for a type that was deleted", async () => {
+      const add = (await callTool("add_type", {
         name: "tmp_type",
         fields: [{ name: "val", type: "INTEGER" }],
-      }) as ToolResult;
+      })) as ToolResult;
       const typeId = String(add.typeId);
-      expect((callTool("delete_type", { typeId }) as ToolResult).success).toBe(true);
+      expect(((await callTool("delete_type", { typeId })) as ToolResult).success).toBe(true);
 
-      const upd = callTool("update_type", { typeId, name: "renamed" }) as ToolResult;
+      const upd = (await callTool("update_type", { typeId, name: "renamed" })) as ToolResult;
       expect(upd.success).toBe(false);
       expect(String(upd.message)).toMatch(/not found/i);
-      expect(readTypes()).toEqual([]);
+      expect(await readTypes()).toEqual([]);
     });
   });
 
   describe("golden-file", () => {
-    beforeEach(() => {
-      resetDiagram();
-      callTool("set_database", { database: "postgresql" });
+    beforeEach(async () => {
+      await resetDiagram();
+      await callTool("set_database", { database: "postgresql" });
     });
 
-    it("exports a composite type as expected SQL", () => {
-      const add = callTool("add_type", {
+    it("exports a composite type as expected SQL", async () => {
+      const add = (await callTool("add_type", {
         name: "contact_info",
         fields: [
           { name: "email", type: "VARCHAR" },
           { name: "phone", type: "VARCHAR" },
         ],
-      }) as ToolResult;
+      })) as ToolResult;
       expect(add.success).toBe(true);
 
-      const exported = callTool("export_sql", {}) as ToolResult;
+      const exported = (await callTool("export_sql", {})) as ToolResult;
       const sql = (exported.sql ?? exported.data?.sql) as string;
       assertMatchesFixture(sql, "types-canonical.sql");
     });
