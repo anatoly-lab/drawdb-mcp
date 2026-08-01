@@ -46,11 +46,23 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          # `latest=auto` is what keeps a PRERELEASE tag from taking over the
+          # tag everyone pulls. metadata-action emits `latest` only for a tag
+          # semver parses with no prerelease part, and for a prerelease it also
+          # collapses every non-raw pattern to {{version}} — so v2.0.0-beta.1
+          # publishes 2.0.0-beta.1 and nothing else, while v2.1.0 still moves
+          # latest, 2.1 and 2. It is the default; stated because the whole
+          # prerelease story depends on it.
+          #
+          # This REPLACED a `type=raw,value=latest` line, which bypassed all of
+          # that: raw emits its literal on any tag, so the first beta would have
+          # become `latest` for every user until the next stable release.
+          flavor: |
+            latest=auto
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
-            type=raw,value=latest
 
       - name: Build and push Docker image
         uses: docker/build-push-action@v6
@@ -96,4 +108,17 @@ jobs:
 
           ${AUTO_NOTES}
           EOF
-          gh release create "$TAG_NAME" --notes-file release-notes.md --latest
+          # A PRERELEASE must not be marked the latest release: GitHub serves
+          # `--latest` on the repo front page and from the releases/latest API,
+          # the same way the `latest` docker tag is what an unqualified pull
+          # resolves to. Both halves of a beta have to be guarded or it is
+          # advertised as the current version in one place while not being it in
+          # the other.
+          #
+          # Semver puts the prerelease part after the first '-', so matching a
+          # hyphen is the whole test; no tag here carries one for another reason.
+          if [[ "$TAG_NAME" == *-* ]]; then
+            gh release create "$TAG_NAME" --notes-file release-notes.md --prerelease
+          else
+            gh release create "$TAG_NAME" --notes-file release-notes.md --latest
+          fi
