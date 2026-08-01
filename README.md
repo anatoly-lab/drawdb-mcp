@@ -3,7 +3,9 @@
     <h1>drawDB + MCP Server</h1>
 </div>
 
-This fork of [DrawDB](https://github.com/drawdb-io/drawdb) extends the original with **AI assistant integration** via Model Context Protocol (MCP). AI assistants like Claude can now create, modify, and manage database diagrams programmatically through a WebSocket API.
+This fork of [DrawDB](https://github.com/drawdb-io/drawdb) extends the original with **AI assistant integration** via Model Context Protocol (MCP). AI assistants like Claude can create, modify, and manage database diagrams programmatically.
+
+**The backend owns the diagram.** MCP tools read and write the authoritative state directly, so **every tool works whether or not a browser is open** — you do not need the editor running for an assistant to build a schema. When a GUI _is_ connected it acts as a synced view: the backend pushes each committed change to it, and edits made in the editor are submitted back. A tab that reconnects adopts whatever the backend holds.
 
 ## Relationship to Upstream DrawDB
 
@@ -17,8 +19,10 @@ Watch how to design database schemas using natural language with Claude AI.
 
 **Architecture:**
 
-- **apps/gui**: React-based frontend derived from DrawDB
-- **apps/backend**: NestJS MCP server that enables AI assistants to control the diagram editor
+- **apps/gui**: React frontend derived from DrawDB — a synced view of the backend's diagram, not the store
+- **apps/backend**: NestJS MCP server that holds the authoritative diagram state
+- **packages/diagram-core**: framework-free domain layer — entity schemas, the state reducer, the datatype tables and the SQL/DBML codecs, so the backend can render exports with no GUI running
+- **packages/remote-control-contract**: the typed ORPC contract both directions of the socket share
 - Built with [Turborepo](https://turbo.build/repo) and [pnpm workspaces](https://pnpm.io/workspaces)
 
 ## Getting Started
@@ -46,6 +50,18 @@ claude mcp add --transport http drawdb-mcp http://127.0.0.1:3000
 ```
 
 Now Claude can create and modify database diagrams for you!
+
+#### Prereleases
+
+`latest` tracks stable releases only. Betas and release candidates are published under their exact version and never move `latest`, so pin the full version to run one:
+
+```bash
+docker run \
+  --name drawdb-mcp \
+  -p 8080:80 \
+  -p 3000:3000 \
+  ghcr.io/anatoly-lab/drawdb-mcp:2.0.0-beta.1
+```
 
 See [GHCR_DEPLOYMENT.md](./docs/GHCR_DEPLOYMENT.md) for available tags and advanced usage.
 
@@ -103,7 +119,7 @@ When running locally, connect Claude Code:
 claude mcp add --transport http drawdb-mcp http://127.0.0.1:3000
 ```
 
-The frontend automatically connects to the backend via WebSocket for real-time updates.
+The frontend connects to the backend over WebSocket automatically. Remember it is a view of the backend's state rather than the store: the tools keep working with no browser open, and a tab that reconnects adopts whatever the backend holds.
 
 ### Docker Deployment
 

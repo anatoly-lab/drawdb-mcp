@@ -1,6 +1,6 @@
 # GitHub Container Registry Deployment
 
-DrawDB Docker images are automatically built and published to GitHub Container Registry (GHCR) on every push to main/develop branches and on version tags.
+DrawDB Docker images are built and published to GitHub Container Registry (GHCR) from **version tags** (`v*`) — not from branch pushes. Pushing a tag runs the e2e suite first, and the image is published only if it passes.
 
 ## Available Images
 
@@ -8,13 +8,22 @@ Images are available at: `ghcr.io/anatoly-lab/drawdb-mcp`
 
 ## Tags
 
-The following tags are automatically generated:
+Publishing is driven by git tags, so every image corresponds to a released version. There is no `main` or `develop` image.
 
-- `latest` - Latest build from main branch
-- `main` - Latest build from main branch
-- `develop` - Latest build from develop branch
-- `main-<sha>` - Specific commit from main branch
-- `v*` - Semantic version tags (e.g., `v1.0.0`, `v1.0`)
+A **stable** tag such as `v2.1.0` publishes:
+
+- `latest` - the most recent stable release
+- `2` - the latest 2.x release
+- `2.1` - the latest 2.1.x release
+- `2.1.0` - that exact release
+
+A **prerelease** tag such as `v2.0.0-beta.1` publishes only its exact version:
+
+- `2.0.0-beta.1`
+
+A prerelease deliberately moves neither `latest` nor the `2` / `2.0` rollups, so `:latest` never resolves to a beta and an existing deployment pinned to a major or minor line is never upgraded onto one. Pin the full version to run a prerelease.
+
+Note the image tags carry no `v` prefix even though the git tags do (`v2.1.0` publishes `2.1.0`).
 
 ## Pull and Run
 
