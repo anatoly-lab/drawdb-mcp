@@ -1,5 +1,8 @@
 import { Image, Input, Modal as SemiUIModal, Spin, Toast } from "@douyinfe/semi-ui";
-import { saveAs } from "file-saver";
+// Aliased: `saveAs` is the DIAGRAM operation in this file (the prop below), and
+// file-saver's `saveAs` is a browser download. Sharing the name meant the prop
+// silently shadowed the import at the two export call sites.
+import { saveAs as downloadFile } from "file-saver";
 import { Parser } from "node-sql-parser";
 import { Parser as OracleParser } from "oracle-sql-parser";
 import { useState } from "react";
@@ -45,19 +48,28 @@ const extensionToLanguage = {
 };
 
 /**
- * The modals whose OK button REPLACES the whole document. They are the only
- * ones this component gates on `layout.readOnly`; the rest (export, rename,
- * language, table width, share) touch nothing the edit gate cares about.
+ * The modals whose OK button REPLACES the document, its identity, or both. They
+ * are the only ones this component gates on `layout.readOnly`; the rest (export,
+ * rename, language, table width, share) touch nothing the edit gate cares about.
  * NEW belongs here since `createNewDiagram` stopped being `window.open("/")`
  * and became a swap of THIS tab's document, identical in kind to OPEN.
+ * SAVEAS belongs here since it stopped being a rename: it forks the diagram and
+ * re-points the tab at the copy, which is the identity half of a swap.
  */
-const SWAP_MODALS = new Set([MODAL.NEW, MODAL.OPEN, MODAL.IMPORT, MODAL.IMPORT_SRC]);
+const SWAP_MODALS = new Set([
+  MODAL.NEW,
+  MODAL.OPEN,
+  MODAL.IMPORT,
+  MODAL.IMPORT_SRC,
+  MODAL.SAVEAS,
+]);
 
 export default function Modal({
   modal,
   setModal,
   title,
   setTitle,
+  saveAs,
   setDiagramId,
   exportData,
   setExportData,
@@ -81,7 +93,13 @@ export default function Modal({
   // File > New's create-then-open, shared with the /templates FORK intent. See
   // ../../../hooks/useCreateDiagram.js.
   const createNewDiagram = useCreateDiagram({ setDiagramId, setTitle });
-  const [uncontrolledTitle, setUncontrolledTitle] = useState(title);
+  // null = "untouched", same sentinel as `selectedDb` / `saveAsTitle` below and
+  // for the same reason: this component mounts before the editor's load() has
+  // resolved, so a seed freezes the DEFAULT name. The Rename INPUT never showed
+  // it (it is uncontrolled and remounted by `key={title}`), which is what hid
+  // this — but an OK pressed without typing committed the stale value, renaming
+  // the diagram to "Untitled diagram". Untouched now means a no-op rename.
+  const [uncontrolledTitle, setUncontrolledTitle] = useState(null);
   const [uncontrolledLanguage, setUncontrolledLanguage] = useState(i18n.language);
   const [importSource, setImportSource] = useState({
     src: "",
@@ -99,7 +117,16 @@ export default function Modal({
   // seeded value would be one diagram behind from then on.
   const [selectedDb, setSelectedDb] = useState(null);
   const [selectedDiagramId, setSelectedDiagramId] = useState(0);
-  const [saveAsTitle, setSaveAsTitle] = useState(title);
+  // null = "untouched", read live off `title`, for the same reason as
+  // `selectedDb` above: this component mounts before the editor's own load()
+  // has resolved, so a seed would freeze the DEFAULT diagram name and nothing
+  // resyncs it. Under fork semantics that stale value is not a wrong rename any
+  // more — it mints a row under the wrong name and hands the tab over to it.
+  const [saveAsTitle, setSaveAsTitle] = useState(null);
+  // Save-as FORKS, so the untouched default must not be the bare title — that
+  // would put two identically named rows in the Open list. Interpolated through
+  // i18n because where the suffix goes is language-dependent.
+  const defaultSaveAsTitle = t("copy_of_diagram", { title });
 
   const overwriteDiagram = () => {
     // ID NORMALISATION FIRST, before anything reaches a context or the wire.
@@ -319,13 +346,13 @@ export default function Modal({
   const getModalOnOk = async () => {
     switch (modal) {
       case MODAL.IMG:
-        saveAs(exportData.data, `${exportData.filename}.${exportData.extension}`);
+        downloadFile(exportData.data, `${exportData.filename}.${exportData.extension}`);
         return;
       case MODAL.CODE: {
         const blob = new Blob([exportData.data], {
           type: "application/json",
         });
-        saveAs(blob, `${exportData.filename}.${exportData.extension}`);
+        downloadFile(blob, `${exportData.filename}.${exportData.extension}`);
         return;
       }
       case MODAL.IMPORT:
@@ -356,13 +383,29 @@ export default function Modal({
         setModal(MODAL.NONE);
         return;
       case MODAL.RENAME:
-        setTitle(uncontrolledTitle);
+        setTitle(uncontrolledTitle ?? title);
         setModal(MODAL.NONE);
         return;
-      case MODAL.SAVEAS:
-        setTitle(saveAsTitle);
+      case MODAL.SAVEAS: {
+        // A COPY, not a rename. This used to be `setTitle(saveAsTitle)` and
+        // nothing else, which left autosave to either rename the current row or
+        // (on an empty canvas, where its effect bails early) write nothing at
+        // all. `saveAs` mints the new row and hands this tab over to it; see
+        // ../../Workspace.jsx.
+        //
+        // CLOSED BEFORE THE AWAIT, like MODAL.NEW below and for the same reason:
+        // Semi neither disables nor awaits `onOk`, so a modal still up across the
+        // Dexie round trip takes a second click and forks the diagram twice. The
+        // title is read into a local first, and `modal` is MODAL.NONE by the time
+        // that second click dispatches, so it falls through to `default`.
+        //
+        // `saveAs` reports its own failure (it is the one that knows the handoff
+        // did not happen) and never rejects, so there is nothing to catch here.
+        const newTitle = saveAsTitle ?? defaultSaveAsTitle;
         setModal(MODAL.NONE);
+        await saveAs(newTitle);
         return;
+      }
       case MODAL.NEW: {
         // CLOSED BEFORE THE AWAIT, like MODAL.OPEN above. Semi neither disables
         // nor awaits `onOk`, so a modal still up across `createNewDiagram`'s
@@ -434,7 +477,11 @@ export default function Modal({
         );
       case MODAL.SAVEAS:
         return (
-          <Input placeholder={t("name")} value={saveAsTitle} onChange={(v) => setSaveAsTitle(v)} />
+          <Input
+            placeholder={t("name")}
+            value={saveAsTitle ?? defaultSaveAsTitle}
+            onChange={(v) => setSaveAsTitle(v)}
+          />
         );
       case MODAL.CODE:
       case MODAL.IMG:
@@ -509,9 +556,23 @@ export default function Modal({
         // database pick, whose "untouched" value is null (inherit).
         setSelectedTemplateId(-1);
         setSelectedDb(null);
+        // Back to "untouched" so the next open reads the CURRENT title — which
+        // Save-as itself has just changed. Order-independent with that change,
+        // unlike resetting to `title` would be: this runs after the close
+        // transition, racing `saveAs`'s Dexie round trip.
+        setSaveAsTitle(null);
+        // Same, and here rather than in `onCancel` so the OK path resets too:
+        // otherwise a rename to X leaves X committed in the sentinel, and the
+        // next open of ANY renaming modal would re-commit it.
+        setUncontrolledTitle(null);
       }}
       onCancel={() => {
-        if (modal === MODAL.RENAME) setUncontrolledTitle(title);
+        // Belt and braces with the `afterClose` reset above, which is skipped
+        // entirely if the modal re-opens inside Semi's 90ms leave animation
+        // (`visible` flips back before `displayNone` does, so no close event).
+        // Without this a cancel-then-immediately-reopen would keep the
+        // abandoned value and commit it on an OK pressed without typing.
+        if (modal === MODAL.RENAME) setUncontrolledTitle(null);
         if (modal === MODAL.LANGUAGE) setUncontrolledLanguage(i18n.language);
         setModal(MODAL.NONE);
       }}
@@ -531,9 +592,12 @@ export default function Modal({
           (SWAP_MODALS.has(modal) && layout.readOnly) ||
           (error && error?.type === STATUS.ERROR) ||
           (modal === MODAL.IMPORT && (error.type === STATUS.ERROR || !importData)) ||
-          (modal === MODAL.RENAME && title === "") ||
+          // The TYPED value, not the current one: this used to read `title`, so
+          // clearing the input left OK live and committed an empty name.
+          (modal === MODAL.RENAME && (uncontrolledTitle ?? title) === "") ||
           ((modal === MODAL.IMG || modal === MODAL.CODE) && !exportData.data) ||
-          (modal === MODAL.SAVEAS && saveAsTitle === "") ||
+          // `??`, not `||`: an emptied field is "" and must still disable OK.
+          (modal === MODAL.SAVEAS && (saveAsTitle ?? defaultSaveAsTitle) === "") ||
           (modal === MODAL.IMPORT_SRC && importSource.src === ""),
         hidden: modal === MODAL.SHARE,
         // Semi hard-codes aria-label="confirm" on the OK button; override it so

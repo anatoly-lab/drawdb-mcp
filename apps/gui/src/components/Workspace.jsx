@@ -37,7 +37,7 @@ import { normalizeDiagramIds } from "../utils/normalizeIds";
 import FloatingControls from "./FloatingControls";
 import SyncBanner from "./SyncBanner";
 import TemplateIntent from "./TemplateIntent";
-import { Button, Modal, Tag } from "@douyinfe/semi-ui";
+import { Button, Modal, Tag, Toast } from "@douyinfe/semi-ui";
 import { IconAlertTriangle } from "@douyinfe/semi-icons";
 import { useTranslation } from "react-i18next";
 import { databases } from "../data/databases";
@@ -129,6 +129,55 @@ export default function WorkSpace() {
     if (w > SIDEPANEL_MIN_WIDTH) setWidth(w);
   };
 
+  /**
+   * THE `db.diagrams` ROW THIS TAB'S DOCUMENT IS — one shape, three writers.
+   *
+   * It used to be written out twice inside `save` (once for `add`, once for
+   * `update`) with nothing keeping the two in step; `saveAs` below would have
+   * made three. A field added to one copy and forgotten in the other is a field
+   * that survives a fresh save and vanishes on the next one, which is exactly
+   * the class of bug this removes.
+   *
+   * `lastModified` is stamped HERE, on purpose: every write moves the row to the
+   * top of `orderBy("lastModified")`, and that ordering is what a fresh boot
+   * opens (`loadLatestDiagram`).
+   *
+   * `name`/`gistId`/`loadedFromGistId` are the row's IDENTITY rather than its
+   * content, so `saveAs` overrides all three — see the note there.
+   */
+  const buildDiagramRecord = useCallback(
+    () => ({
+      database: database,
+      name: title,
+      gistId: gistId ?? "",
+      lastModified: new Date(),
+      tables: tables,
+      references: relationships,
+      notes: notes,
+      areas: areas,
+      todos: tasks,
+      pan: transform.pan,
+      zoom: transform.zoom,
+      loadedFromGistId: loadedFromGistId,
+      ...(databases[database].hasEnums && { enums: enums }),
+      ...(databases[database].hasTypes && { types: types }),
+    }),
+    [
+      database,
+      title,
+      gistId,
+      tables,
+      relationships,
+      notes,
+      areas,
+      tasks,
+      transform,
+      loadedFromGistId,
+      enums,
+      types,
+    ],
+  );
+
   const save = useCallback(async () => {
     const name = window.name.split(" ");
     const op = name[0];
@@ -140,51 +189,17 @@ export default function WorkSpace() {
         setSearchParams(searchParams, { replace: true });
       }
       if ((id === 0 && window.name === "") || op === "lt") {
-        await db.diagrams
-          .add({
-            database: database,
-            name: title,
-            gistId: gistId ?? "",
-            lastModified: new Date(),
-            tables: tables,
-            references: relationships,
-            notes: notes,
-            areas: areas,
-            todos: tasks,
-            pan: transform.pan,
-            zoom: transform.zoom,
-            loadedFromGistId: loadedFromGistId,
-            ...(databases[database].hasEnums && { enums: enums }),
-            ...(databases[database].hasTypes && { types: types }),
-          })
-          .then((id) => {
-            setId(id);
-            window.name = `d ${id}`;
-            setSaveState(State.SAVED);
-            setLastSaved(new Date().toLocaleString());
-          });
+        await db.diagrams.add(buildDiagramRecord()).then((id) => {
+          setId(id);
+          window.name = `d ${id}`;
+          setSaveState(State.SAVED);
+          setLastSaved(new Date().toLocaleString());
+        });
       } else {
-        await db.diagrams
-          .update(id, {
-            database: database,
-            name: title,
-            lastModified: new Date(),
-            tables: tables,
-            references: relationships,
-            notes: notes,
-            areas: areas,
-            todos: tasks,
-            gistId: gistId ?? "",
-            pan: transform.pan,
-            zoom: transform.zoom,
-            loadedFromGistId: loadedFromGistId,
-            ...(databases[database].hasEnums && { enums: enums }),
-            ...(databases[database].hasTypes && { types: types }),
-          })
-          .then(() => {
-            setSaveState(State.SAVED);
-            setLastSaved(new Date().toLocaleString());
-          });
+        await db.diagrams.update(id, buildDiagramRecord()).then(() => {
+          setSaveState(State.SAVED);
+          setLastSaved(new Date().toLocaleString());
+        });
       }
     } else {
       await db.templates
@@ -210,6 +225,7 @@ export default function WorkSpace() {
         });
     }
   }, [
+    buildDiagramRecord,
     searchParams,
     setSearchParams,
     tables,
@@ -224,9 +240,88 @@ export default function WorkSpace() {
     setSaveState,
     database,
     enums,
-    gistId,
-    loadedFromGistId,
   ]);
+
+  /**
+   * SAVE AS: fork the open diagram into a NEW `db.diagrams` row under
+   * `newTitle`, and hand this tab over to it.
+   *
+   * It used to be `setTitle(saveAsTitle)` and nothing else, which is a RENAME
+   * with extra steps: autosave then either took the `update` branch and renamed
+   * the row the user was trying to copy FROM, or (on an empty canvas, where the
+   * autosave effect bails early) wrote nothing at all.
+   *
+   * The ownership handoff is the standard Save-as semantics and it is the same
+   * one `save`'s `add` branch performs: from here on this tab edits the COPY, so
+   * every subsequent autosave lands on the new row and the original is left
+   * exactly as it was, under its original name.
+   *
+   * ## The copy inherits NO GIST IDENTITY
+   *
+   * `gistId` is the gist this diagram PUBLISHES to — `Share.jsx` PATCHes it in
+   * place every time the share dialog opens — so a copy that inherited it would
+   * silently overwrite the original's published gist with the copy's contents.
+   * `loadedFromGistId` is worse than useless duplicated: it is a Dexie INDEX and
+   * `?shareId=` resolution reads it with `db.diagrams.get({ loadedFromGistId })`,
+   * a single-row lookup, so two rows carrying the same value make that boot pick
+   * one of them arbitrarily.
+   *
+   * Both are therefore blanked, which is precisely what `newDiagramRecord`
+   * (../data/newDiagram.js) does for the other way of minting a local row. The
+   * in-memory `gistId`/`loadedFromGistId` are reset with them — leaving them set
+   * would have the very next autosave write the original's gist identity back
+   * into the copy's row through `buildDiagramRecord`.
+   *
+   * `?shareId=` is dropped from the URL for the same reason and at the same
+   * moment `save` drops it: the tab is no longer showing the shared document but
+   * a local fork of it, and a reload with the param still there would resolve it
+   * back to the ORIGINAL row.
+   *
+   * PURELY LOCAL. No op is submitted and no context is touched: the backend holds
+   * one authoritative diagram with no notion of which Dexie row is open, so
+   * forking a row is invisible to it — as it is to the GUI's own document, which
+   * does not change at all.
+   *
+   * ON FAILURE NOTHING IS HANDED OVER. The tab stays attached to the original
+   * row, and the failure is reported the way this file already reports a failed
+   * Dexie write (`State.ERROR` → "failed to save" in the header) PLUS the toast
+   * its sibling document-identity actions use (MODAL.NEW / MODAL.OPEN in
+   * ./EditorHeader/Modal/Modal.jsx). The header tag alone is not enough: the
+   * modal has already closed and the very next edit clobbers the tag by going
+   * SAVING → SAVED. Toasted here rather than there because `saveAs` never
+   * rejects — see the note at its call site.
+   */
+  const saveAs = useCallback(
+    async (newTitle) => {
+      let newId;
+      try {
+        newId = await db.diagrams.add({
+          ...buildDiagramRecord(),
+          name: newTitle,
+          gistId: "",
+          loadedFromGistId: "",
+        });
+      } catch (error) {
+        console.log(error);
+        Toast.error(t("oops_smth_went_wrong"));
+        setSaveState(State.ERROR);
+        return;
+      }
+
+      if (searchParams.has("shareId")) {
+        searchParams.delete("shareId");
+        setSearchParams(searchParams, { replace: true });
+      }
+      setId(newId);
+      window.name = `d ${newId}`;
+      setTitle(newTitle);
+      setGistId("");
+      setLoadedFromGistId("");
+      setSaveState(State.SAVED);
+      setLastSaved(new Date().toLocaleString());
+    },
+    [buildDiagramRecord, searchParams, setSearchParams, setSaveState, t],
+  );
 
   /**
    * The editor's OWN document loads: newest row, a row by `window.name`, a
@@ -823,6 +918,7 @@ export default function WorkSpace() {
           setDiagramId={setId}
           title={title}
           setTitle={setTitle}
+          saveAs={saveAs}
           lastSaved={lastSaved}
           setLastSaved={setLastSaved}
           aiAssistantConnected={remoteControlEnabled ? aiAssistantConnected : null}

@@ -20,6 +20,7 @@ const en = {
     open_recent: "Open Recent",
     save: "Save",
     save_as: "Save as",
+    copy_of_diagram: "{{title}} copy",
     save_as_template: "Save as template",
     template_saved: "Template saved!",
     rename: "Rename",

@@ -100,6 +100,7 @@ export default function ControlPanel({
   setDiagramId,
   title,
   setTitle,
+  saveAs,
   lastSaved,
   aiAssistantConnected,
 }) {
@@ -829,7 +830,14 @@ export default function ControlPanel({
     if (layout.readOnly) return;
     setModal(MODAL.NEW);
   };
-  const saveDiagramAs = () => setModal(MODAL.SAVEAS);
+  // Save-as FORKS the diagram and re-points this tab at the copy (a new Dexie
+  // row, a new `window.name`, a new title), so it is a document-identity change
+  // like New and Open — and gets the same guard here as well as on the menu
+  // entry, because the `mod+shift+s` hotkey does not go through the menu.
+  const saveDiagramAs = () => {
+    if (layout.readOnly) return;
+    setModal(MODAL.SAVEAS);
+  };
   const fullscreen = useFullscreen();
   // The document swap, shared with the Open / New modals. See
   // ../../hooks/useLoadDiagram.js — including why marking the save state dirty
@@ -1704,6 +1712,7 @@ export default function ControlPanel({
         setExportData={setExportData}
         title={title}
         setTitle={setTitle}
+        saveAs={saveAs}
         setDiagramId={setDiagramId}
         setModal={setModal}
         importFrom={importFrom}
