@@ -26,18 +26,27 @@ export class ExportDiagramTool {
     try {
       await context.reportProgress({ progress: 25, total: 100 });
 
-      // `JSON.stringify` of the state OBJECT, which is why the export ->
-      // import -> export round trip is byte-stable: every state the core
-      // produces starts life as `createEmptyState()`'s seven keys and is only
-      // ever rebuilt with `{ ...state, ... }`, so the key ORDER never moves;
-      // `importDiagram` stores the parsed entities verbatim, so their own key
-      // order is whatever the JSON carried. The e2e diagram spec asserts this.
+      // `JSON.stringify` of the state plus a trailing `subjectAreas` alias,
+      // which is why the export -> import -> export round trip is byte-stable:
+      // every state the core produces starts life as `createEmptyState()`'s
+      // seven keys and is only ever rebuilt with `{ ...state, ... }`, so the
+      // key ORDER never moves; `importDiagram` normalizes `subjectAreas` away
+      // before storing, so the alias is re-appended identically on every
+      // export. The e2e diagram spec asserts this.
+      //
+      // `subjectAreas` is the GUI FILE-format name for the same array
+      // (`apps/gui/src/utils/exportSavedData.js` renames on export; the GUI
+      // import schema REQUIRES it). Emitting both keys keeps MCP exports
+      // importable in the GUI while the internal state stays `areas`.
       const diagram = this.diagramState.getState();
+      const exportPayload = { ...diagram, subjectAreas: diagram.areas };
 
       await context.reportProgress({ progress: 75, total: 100 });
 
       // Format JSON based on user preference
-      const json = input.formatted ? JSON.stringify(diagram, null, 2) : JSON.stringify(diagram);
+      const json = input.formatted
+        ? JSON.stringify(exportPayload, null, 2)
+        : JSON.stringify(exportPayload);
 
       await context.reportProgress({ progress: 100, total: 100 });
 
