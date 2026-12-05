@@ -46,6 +46,18 @@ export class ImportDiagramTool {
         throw new Error("Diagram must be a valid JSON object");
       }
 
+      // GUI file format names the area array `subjectAreas`
+      // (apps/gui/src/utils/exportSavedData.js renames on export; the GUI
+      // import schema requires that key). The internal state uses `areas`.
+      // Without this map, a GUI-exported diagram imported here silently
+      // dropped every area - the op only reads `areas`. Prefer the internal
+      // key when both are present so a mixed payload cannot resurrect a
+      // stale alias over the canonical array.
+      if (diagram.areas == null && diagram.subjectAreas != null) {
+        diagram.areas = diagram.subjectAreas;
+      }
+      delete diagram.subjectAreas;
+
       await context.reportProgress({ progress: 30, total: 100 });
 
       const clearCurrent = input.clearCurrent ?? true;
